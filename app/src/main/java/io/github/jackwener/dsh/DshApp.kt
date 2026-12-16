@@ -33,8 +33,8 @@ class DshApp : Application() {
         Notifications.createChannels(this)
         importDebugKey()
         TriggerEvents.init(this)
-        // Known update, post-install cleanup, the daily 自动检查更新 (network work runs in the background).
-        runCatching { updater.get().start() }.onFailure { android.util.Log.e("DshApp", "updater start failed", it) }
+        // Fork: in-app updater disabled — it checks the upstream release feed and would
+        // overwrite this custom build with the official one.
         // Startup work must never crash the process (a bad stored rule used to kill every app start).
         val guard = CoroutineExceptionHandler { _, e -> android.util.Log.e("DshApp", "startup task failed", e) }
         CoroutineScope(SupervisorJob() + Dispatchers.Default + guard).launch {
