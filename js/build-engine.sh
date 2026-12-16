@@ -122,11 +122,13 @@ before_kb=$(du -sk "$NM" | cut -f1)
 rm_pkg() { for d in "$@"; do [[ -e "$NM/$d" ]] && rm -rf "${NM:?}/$d"; done; return 0; }
 # Big optional payloads the android profile never loads.
 rm_pkg @deepseek-ai/libreoffice-kit-wasm
-# The profile disables `llm-pi-ai` (DeepSeek-only product): pi-ai and the provider SDKs only it
-# reaches (openai, @anthropic-ai, @google/genai, @aws-sdk, @smithy, …; computed from the lockfile).
-mapfile -t pi_only < <(node "$JS_DIR/scripts/unreachable.mjs" "$STAGE/package-lock.json" @earendil-works/pi-ai)
-for key in "${pi_only[@]}"; do [[ -e "$STAGE/$key" ]] && rm -rf "${STAGE:?}/$key"; done
-log "pruned ${#pi_only[@]} packages only reachable through @earendil-works/pi-ai"
+# Fork: pi-ai and its provider SDK closure stay in the engine. The android profile still
+# disables the `llm-pi-ai` row by default (cold start), but plugins such as
+# dsh-connect-workbuddy re-enable it and import @deepseek-ai/dsh-llm-pi-ai from the engine
+# tree, which top-level imports @earendil-works/pi-ai. A copy installed into the plugin
+# profile is not on the engine's module resolution path, so pruning pi-ai breaks such
+# plugins at startup with "Cannot find package '@earendil-works/pi-ai'".
+log "keeping @earendil-works/pi-ai closure in engine (plugin llm-pi-ai support)"
 # Browser client UI and the experimental inspector (Web/desktop surfaces only; boot verified without them).
 for d in "$NM"/@deepseek-ai/dsh-client-ui-*; do rm -rf "$d"; done
 rm_pkg @deepseek-ai/dsh-web-frontend @deepseek-ai/dsh-experimental-inspector
@@ -179,7 +181,7 @@ grep -q 'sdkExtensions' "$NM/@deepseek-ai/dsh-sdk-jsonrpc-server/lib/index.js" |
 grep -q 'expose-internals' "$NM/node-addon-require-builtin/lib/index.js" || die "require-builtin patch missing"
 grep -q 'promptTimeZone' "$NM/@deepseek-ai/dsh-sdk-jsonrpc-server/lib/index.js" || die "SDK prompt time-zone patch missing"
 [[ -f "$NM/@deepseek-ai/dsh-time-context/package.json" && -f "$NM/@deepseek-ai/dsh-tool-ask-user/package.json" ]] || die "time-context / ask-user packages missing"
-[[ ! -e "$NM/@earendil-works/pi-ai" && ! -e "$NM/openai" ]] || die "provider SDK prune failed"
+[[ -f "$NM/@earendil-works/pi-ai/package.json" && -f "$NM/openai/package.json" && -f "$NM/@deepseek-ai/dsh-llm-pi-ai/package.json" ]] || die "pi-ai closure missing from engine (llm-pi-ai plugins would fail to start)"
 [[ -f "$NM/@img/sharp-wasm32/package.json" ]] || die "sharp wasm build missing"
 [[ -f "$NM/@snnh/dsh-llm-service-lite/lib/index.js" && -f "$NM/eventsource-parser/package.json" ]] || die "llm-service-lite or eventsource-parser missing"
 grep -q 'describeTransportCause' "$NM/@snnh/dsh-llm-service-lite/lib/index.js" || die "llm-service-lite transport-cause patch missing"
