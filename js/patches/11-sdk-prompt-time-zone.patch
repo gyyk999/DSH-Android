@@ -1,24 +1,21 @@
 --- a/@deepseek-ai/dsh-sdk-jsonrpc-server/lib/index.js
 +++ b/@deepseek-ai/dsh-sdk-jsonrpc-server/lib/index.js
-@@ -191,9 +191,13 @@
- 		this.assertLiveAgent(rec, params.sessionId);
- 		const content = await durablePromptContent(this.ctx, params.contentBlocks);
- 		this.assertLiveAgent(rec, params.sessionId);
-+		// DSH-Android: dsh-time-context reads the user's zone from a user-rpc source (the Web
-+		// host's clientTimeZone); SDK prompts carry none, so the model was told to ask the user
-+		// for the zone. Stamp the phone's zone: the `clientTimeZone` param, else the process TZ.
-+		const clientTimeZone = promptTimeZone(params.clientTimeZone);
- 		const message = createUserMessage({
- 			content,
--			source: { kind: "user" }
-+			source: clientTimeZone === void 0 ? { kind: "user" } : { kind: "user", rpcId: randomUUID(), clientTimeZone }
- 		});
- 		rec.handle.agent.followup(message);
- 		return { messageId: message.id };
-@@ -456,6 +460,17 @@
- 	}
- };
- //#endregion
+@@ -407,21 +407,16 @@
+ 		attachment: refs[next++]
+ 	} : block);
+ }
+-/**
+-* Resolve the canonical zone recorded on one SDK prompt.
+-* An explicit zone must canonicalize; an omitted zone samples this process at call time.
+-* @param requested - caller-reported zone, or undefined to sample the process zone.
+-* @returns the canonical zone, or undefined when the sampled process zone is absent or unusable.
+-* @throws TypeError naming the rejected explicit value and the accepted formats.
+-*/
+-function promptTimeZone(requested) {
+-	if (requested !== void 0) {
+-		const canonical = canonicalClientTimeZone(requested);
+-		if (canonical === void 0) throw new TypeError(`timeZone must be UTC or a valid IANA Area/Location name: ${JSON.stringify(requested)}`);
+-		return canonical;
 +/** DSH-Android: a canonical IANA zone for prompt sources, or undefined (dsh-time-context rejects others). */
 +function promptTimeZone(value) {
 +	const zone = typeof value === "string" && value !== "" ? value : process.env.TZ;
@@ -28,8 +25,83 @@
 +		return canonical === "UTC" || /^[A-Za-z][A-Za-z0-9_+.-]*(?:\/[A-Za-z0-9_+.-]+)+$/.test(canonical) ? canonical : void 0;
 +	} catch {
 +		return void 0;
-+	}
-+}
- //#region lib/types/index.js
- /**
- * SDK-facing JSON-RPC plugin over stdio. The selected dsh profile decides
+ 	}
+-	const sampled = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+-	return sampled === void 0 ? void 0 : canonicalClientTimeZone(sampled);
+ }
+ function successStatus(reason, options) {
+ 	if (reason === "completed") return "ok";
+@@ -643,26 +638,26 @@
+ 	}
+ 	/**
+ 	* Queue one identified prompt without assigning later activity to it.
+-	* The message records the explicit or sampled canonical zone; an unusable sampled zone records none.
++	* The message records the canonical zone (see below); an unusable zone records none.
+ 	* @param params - target session, user content, and optional user time zone.
+ 	* @returns the durable message identity.
+-	* @throws TypeError before Session creation when an explicit time zone is not UTC or IANA Area/Location.
+ 	*/
+ 	async prompt(params) {
+ 		if (!this.initialized) throw new Error("SDK server is not initialized");
+-		const clientTimeZone = promptTimeZone(params.timeZone);
++		// DSH-Android (js patch 11): dsh-time-context reads the user's zone from a user source's
++		// clientTimeZone; SDK prompts from the app carry none, so the model was told to ask the
++		// user for the zone. Stamp the phone's zone: the `clientTimeZone` param (0.3's `timeZone`
++		// accepted too), else the process TZ; an unusable zone records none, never fails the prompt.
++		const clientTimeZone = promptTimeZone(params.clientTimeZone ?? params.timeZone);
+ 		const rec = await this.getOrCreateSession(params.sessionId);
+ 		this.lifetime.signal.throwIfAborted();
+ 		this.assertLiveAgent(rec, params.sessionId);
+ 		const content = await durablePromptContent(this.ctx, params.contentBlocks);
+ 		this.lifetime.signal.throwIfAborted();
+ 		this.assertLiveAgent(rec, params.sessionId);
+ 		const message = createUserMessage({
+ 			content,
+-			source: clientTimeZone === void 0 ? { kind: "user" } : {
+-				kind: "user",
+-				clientTimeZone
+-			}
++			source: clientTimeZone === void 0 ? { kind: "user" } : { kind: "user", rpcId: randomUUID(), clientTimeZone }
+ 		});
+ 		rec.handle.agent.followup(message);
+ 		return { messageId: message.id };
+@@ -678,13 +673,11 @@
+ 	* Only the prompt branch records the time zone; native commands do not, matching Desktop command input.
+ 	* @param params - ordered content blocks, receiving Session, and optional prompt time zone.
+ 	* @returns a prompt receipt or native command acknowledgment; command activity completes by notification.
+-	* @throws TypeError before routing when an explicit time zone is not UTC or IANA Area/Location.
+ 	* @throws on runtime failure; a recognized command failure never falls back to a prompt.
+ 	*/
+ 	async query(params) {
+ 		if (!this.initialized) throw new Error("SDK server is not initialized");
+ 		if (this.shuttingDown) throw new Error("SDK server is shutting down");
+-		if (params.timeZone !== void 0) promptTimeZone(params.timeZone);
+ 		const text = params.contentBlocks.find((block) => block.type === "text");
+ 		if (text?.text.trim().startsWith("/")) {
+ 			const commands = this.ctx.get("commands");
+@@ -730,7 +723,7 @@
+ 			...await this.prompt({
+ 				sessionId: params.sessionId,
+ 				contentBlocks: params.contentBlocks,
+-				...params.timeZone === void 0 ? {} : { timeZone: params.timeZone }
++				...params.clientTimeZone === void 0 && params.timeZone === void 0 ? {} : { clientTimeZone: params.clientTimeZone ?? params.timeZone }
+ 			})
+ 		};
+ 	}
+@@ -917,12 +910,14 @@
+ 				if (params?.timeZone !== void 0 && typeof params.timeZone !== "string") throw new TypeError("session/prompt timeZone must be a string");
+ 				return this.prompt(params);
+ 			case "session/query":
+-				if (typeof params?.sessionId !== "string" || params.sessionId.length === 0 || Object.keys(params).some((key) => key !== "sessionId" && key !== "contentBlocks" && key !== "timeZone")) throw new TypeError("session/query requires a non-empty sessionId and contentBlocks, with an optional timeZone");
++				// DSH-Android (js patch 11): `clientTimeZone` accepted alongside 0.3's `timeZone`.
++				if (typeof params?.sessionId !== "string" || params.sessionId.length === 0 || Object.keys(params).some((key) => key !== "sessionId" && key !== "contentBlocks" && key !== "timeZone" && key !== "clientTimeZone")) throw new TypeError("session/query requires a non-empty sessionId and contentBlocks, with an optional timeZone");
+ 				if (params.timeZone !== void 0 && typeof params.timeZone !== "string") throw new TypeError("session/query timeZone must be a string");
++				if (params.clientTimeZone !== void 0 && typeof params.clientTimeZone !== "string") throw new TypeError("session/query clientTimeZone must be a string");
+ 				return this.query({
+ 					sessionId: brandString(params.sessionId),
+ 					contentBlocks: queryContent(params.contentBlocks),
+-					...params.timeZone === void 0 ? {} : { timeZone: params.timeZone }
++					...params.clientTimeZone === void 0 && params.timeZone === void 0 ? {} : { clientTimeZone: params.clientTimeZone ?? params.timeZone }
+ 				});
+ 			case "session/resume": {
+ 				if (typeof params?.sessionId !== "string" || params.sessionId.length === 0) throw new TypeError("session/resume requires a non-empty sessionId string");

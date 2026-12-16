@@ -1,11 +1,19 @@
 --- a/@deepseek-ai/dsh-bash-local/lib/index.js
 +++ b/@deepseek-ai/dsh-bash-local/lib/index.js
-@@ -139,7 +139,7 @@
+@@ -78,11 +78,14 @@
+ 		super(ctx);
+ 		this.config = config;
  	}
- 	async execute(spec) {
- 		return this.executeArgv(spec, [
--			"bash",
-+			process.env.DSH_BASH_SHELL || (process.platform === "android" ? "/system/bin/sh" : "bash"),
- 			"-c",
- 			spec.command
- 		]);
+-	/** Commands run through the declared PATH-resolved `bash` executable. */
++	/**
++	* Commands run through the declared shell executable: `DSH_BASH_SHELL` if set,
++	* `/system/bin/sh` on Android (which has no `bash`), else the PATH-resolved `bash`.
++	*/
+ 	get program() {
+ 		return {
+ 			dialect: "bash",
+-			executable: "bash"
++			executable: process.env.DSH_BASH_SHELL || (process.platform === "android" ? "/system/bin/sh" : "bash")
+ 		};
+ 	}
+ 	/**
