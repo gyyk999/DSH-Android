@@ -77,8 +77,8 @@ class SettingsViewModel @Inject constructor(
     /** WorkBuddy plugin QR sign-in, proxied by the engine to the plugin's loopback route. */
     suspend fun workbuddyOAuth(action: String, region: String, loginId: String? = null): kotlinx.serialization.json.JsonElement =
         engine.control().request("workbuddy/oauth/$action", kotlinx.serialization.json.buildJsonObject {
-            put("region", region)
-            if (loginId != null) put("loginId", loginId)
+            put("region", kotlinx.serialization.json.JsonPrimitive(region))
+            if (loginId != null) put("loginId", kotlinx.serialization.json.JsonPrimitive(loginId))
         })
     val keyStatus = MutableStateFlow<String?>(null)
 
