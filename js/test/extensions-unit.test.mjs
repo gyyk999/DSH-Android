@@ -58,6 +58,23 @@ test('gate: optional native / platform packages are dropped, @deepseek-ai/* and 
   assert.deepEqual(gate.readPackage(structuredClone(root)), root)
 })
 
+test('gate: non-engine peers (incl. optional-marked) become dependencies, peer entry dropped', () => {
+  // dsh-connect-workbuddy marks @earendil-works/pi-ai optional yet imports it at top level;
+  // the engine prunes pi-ai, so the profile must install it. Left in peerDependencies as
+  // well, pnpm resolves it into the lockfile but never materializes it.
+  const pkg = gate.readPackage({
+    name: 'dsh-connect-workbuddy', version: '5.40.2',
+    dependencies: { '@deepseek-ai/schemastery': '3.20.0' },
+    peerDependencies: { '@earendil-works/pi-ai': '>=1.0.0-0 <2.0.0', '@deepseek-ai/dsh-llm': '*', sharp: '^0.33' },
+    peerDependenciesMeta: { '@earendil-works/pi-ai': { optional: true } },
+  })
+  assert.equal(pkg.dependencies['@earendil-works/pi-ai'], '>=1.0.0-0 <2.0.0')
+  assert.equal(pkg.peerDependencies['@earendil-works/pi-ai'], undefined)
+  assert.equal(pkg.peerDependenciesMeta['@earendil-works/pi-ai'], undefined)
+  assert.equal(pkg.peerDependencies['@deepseek-ai/dsh-llm'], '*')
+  assert.equal(pkg.peerDependencies.sharp, '^0.33')
+})
+
 test('boot: crash stack → the one third-party bundle owning the package', () => {
   const dir = tmp()
   const nm = join(dir, 'profiles/android/node_modules')

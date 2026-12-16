@@ -124,16 +124,21 @@ function readPackage(pkg) {
   // Peer dependencies the engine does not ship (e.g. @earendil-works/pi-ai, which the
   // desktop profile provides but this engine does not): with autoInstallPeers=false pnpm
   // would install nothing and the plugin would fail at load with "Cannot find package".
-  // Promote them to real dependencies so pnpm installs them into the profile. Engine-shipped
-  // and shared packages stay peers (one instance), optional peers stay optional, and
+  // Promote them to real dependencies so pnpm installs them into the profile. This includes
+  // peers marked optional in peerDependenciesMeta: dsh-connect-workbuddy marks pi-ai
+  // optional yet imports it at module top level, so trusting the marker leaves the plugin
+  // unloadable; installing a pure-JS package the plugin turns out not to need is harmless.
+  // Engine-shipped and shared packages stay peers (one instance), and
   // native/browser/platform-binary peers keep the existing gate behaviour.
   const peers = pkg.peerDependencies ?? {}
-  const peerMeta = pkg.peerDependenciesMeta ?? {}
   for (const dep of Object.keys(peers)) {
-    if (peerMeta[dep]?.optional) continue
     if (SHARED.has(dep) || shipped.has(dep) || dep.startsWith('@deepseek-ai/')) continue
     if (PLATFORM_BINARY.test(dep) || dependencyReason(dep) !== undefined) continue
     pkg.dependencies = { ...pkg.dependencies, [dep]: peers[dep] }
+    // Drop the peer entry too: left in both, pnpm resolves the package into the lockfile
+    // but never materializes it into node_modules (verified with pnpm 11.28.9 hoisted).
+    delete peers[dep]
+    if (pkg.peerDependenciesMeta) delete pkg.peerDependenciesMeta[dep]
     required.add(dep)
     report({ kind: 'peer-to-dependency', name: pkg.name, version: pkg.version, dependency: dep })
   }
