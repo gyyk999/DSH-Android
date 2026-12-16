@@ -29,6 +29,7 @@ jobs:
       - name: Fetch prebuilt native libs
         env:
           JNI_DIR: ${{ github.workspace }}/toolchains/out/jniLibs
+          GH_TOKEN: ${{ github.token }}
         run: native/prebuilt.sh fetch
       - name: Build engine
         env:
