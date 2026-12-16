@@ -73,6 +73,13 @@ class SettingsViewModel @Inject constructor(
     val usage: StateFlow<List<UsageEntity>> = usage.observe().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val engineState: StateFlow<EngineState> = engine.state
     val doctor = MutableStateFlow<List<DoctorCheck>>(emptyList())
+
+    /** WorkBuddy plugin QR sign-in, proxied by the engine to the plugin's loopback route. */
+    suspend fun workbuddyOAuth(action: String, region: String, loginId: String? = null): kotlinx.serialization.json.JsonElement =
+        engine.control().request("workbuddy/oauth/$action", kotlinx.serialization.json.buildJsonObject {
+            put("region", region)
+            if (loginId != null) put("loginId", loginId)
+        })
     val keyStatus = MutableStateFlow<String?>(null)
 
     val hasKey get() = secrets.read() != null

@@ -926,4 +926,15 @@
     <string name="upd_res_skipped">Skipped %1$s</string>
     <string name="upd_res_failed">Check failed: %1$s</string>
     <string name="upd_view">View</string>
+    <string name="wb_nav">WorkBuddy sign-in</string>
+    <string name="wb_desc">Sign a WorkBuddy account into the local plugin by QR code. Start opens the authorization page; scan it with the WorkBuddy app and return here.</string>
+    <string name="wb_cn">China</string>
+    <string name="wb_global">Global</string>
+    <string name="wb_start">Start QR sign-in</string>
+    <string name="wb_waiting">Waiting for scan confirmation… keep this page open</string>
+    <string name="wb_done">Signed in: %1$s</string>
+    <string name="wb_no_plugin">dsh-connect-workbuddy plugin not found; install and enable it in Extensions first</string>
+    <string name="wb_error">Sign-in failed: %1$s</string>
+    <string name="wb_reopen">Reopen authorization page</string>
+    <string name="wb_copy">Copy authorization link</string>
 </resources>

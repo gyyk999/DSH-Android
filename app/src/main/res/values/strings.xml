@@ -926,4 +926,15 @@
     <string name="upd_res_skipped">已跳过 %1$s</string>
     <string name="upd_res_failed">检查失败：%1$s</string>
     <string name="upd_view">查看</string>
+    <string name="wb_nav">WorkBuddy 登录</string>
+    <string name="wb_desc">通过扫码把 WorkBuddy 账号登录到本机插件。点开始后会打开授权页，用手机 WorkBuddy App 扫码确认，回到本页等待完成。</string>
+    <string name="wb_cn">国内版</string>
+    <string name="wb_global">国际版</string>
+    <string name="wb_start">开始扫码登录</string>
+    <string name="wb_waiting">等待扫码确认…请保持本页打开</string>
+    <string name="wb_done">登录成功：%1$s</string>
+    <string name="wb_no_plugin">未检测到 dsh-connect-workbuddy 插件，请先在扩展里安装并启用</string>
+    <string name="wb_error">登录失败：%1$s</string>
+    <string name="wb_reopen">重新打开授权页</string>
+    <string name="wb_copy">复制授权链接</string>
 </resources>

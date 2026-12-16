@@ -104,6 +104,7 @@ enum class SettingsSection(val label: Int, val icon: Int) {
     Account(R.string.acct_nav, R.drawable.dsw_user_outline), General(R.string.set_general, R.drawable.dsw_settings_outline),
     Model(R.string.set_model, R.drawable.dsw_data_outline), Agent(R.string.set_agent, R.drawable.dsw_apps_add_outline),
     Extensions(R.string.set_extensions, R.drawable.dsw_cordis_plugin_outline),
+    WorkBuddy(R.string.wb_nav, R.drawable.dsw_user_outline),
     Modes(R.string.set_modes, R.drawable.dsw_agent_preset_outline),
     Usage(R.string.set_usage, R.drawable.dsw_gauge_outline), Phone(R.string.set_phone, R.drawable.dsw_shield_outline),
     About(R.string.set_about, R.drawable.dsw_info_outline);
@@ -150,6 +151,7 @@ fun SettingsSectionScreen(section: SettingsSection, onBack: () -> Unit, open: (R
             SettingsSection.Model -> ModelSection(vm) { open(ProviderRoute(it.takeUnless { id -> id == NEW_PROVIDER })) }
             SettingsSection.Agent -> AgentSection(vm) { open(AppNotesRoute) }
             SettingsSection.Extensions -> io.github.jackwener.dsh.feature.extensions.ExtensionsSection(open, onTop)
+            SettingsSection.WorkBuddy -> WorkBuddySection(vm)
             SettingsSection.Modes -> ModesSection(vm) { open(ModeRoute(it.takeUnless { id -> id == NEW_MODE })) }
             SettingsSection.Usage -> UsageSection(vm)
             SettingsSection.Phone -> PhoneSection(vm) { open(NotifAppsRoute) }
@@ -662,3 +664,73 @@ fun Onboarding(showKey: Boolean, onShowKey: (Boolean) -> Unit, onDone: () -> Uni
 
 @Composable
 private fun HDividerSpaced() = io.github.jackwener.dsh.core.designsystem.HDivider(Modifier.padding(vertical = 4.dp))
+
+@Composable
+private fun WorkBuddySection(vm: SettingsViewModel) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var region by rememberSaveable { mutableStateOf("cn") }
+    var status by rememberSaveable { mutableStateOf<String?>(null) }
+    var authUrl by rememberSaveable { mutableStateOf<String?>(null) }
+    var busy by rememberSaveable { mutableStateOf(false) }
+    fun str(el: kotlinx.serialization.json.JsonElement?, key: String): String? =
+        ((el as? kotlinx.serialization.json.JsonObject)?.get(key) as? kotlinx.serialization.json.JsonPrimitive)?.content
+    fun open(url: String) {
+        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+    }
+    Spacer(Modifier.height(8.dp))
+    SettingsCard {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(stringResource(R.string.wb_desc), style = DshType.body, color = Dsh.colors.labelSecondary)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterPill(stringResource(R.string.wb_cn), region == "cn") { if (!busy) region = "cn" }
+                FilterPill(stringResource(R.string.wb_global), region == "global") { if (!busy) region = "global" }
+            }
+            status?.let { Text(it, style = DshType.body, color = Dsh.colors.labelPrimary) }
+            DButton(stringResource(R.string.wb_start), {
+                if (busy) return@DButton
+                busy = true; status = null; authUrl = null
+                scope.launch {
+                    try {
+                        val started = vm.workbuddyOAuth("start", region)
+                        val err = str(started, "error")
+                        val loginId = str(started, "loginId")
+                        val url = str(started, "verificationUri")
+                        if (err == "plugin-not-installed") { status = context.getString(R.string.wb_no_plugin); busy = false; return@launch }
+                        if (err != null || loginId == null || url == null) {
+                            status = context.getString(R.string.wb_error, err ?: "no loginId"); busy = false; return@launch
+                        }
+                        authUrl = url; open(url)
+                        status = context.getString(R.string.wb_waiting)
+                        var done = false
+                        var waited = 0
+                        while (!done && waited < 600) {
+                            kotlinx.coroutines.delay(2000); waited += 2
+                            val answer = runCatching { vm.workbuddyOAuth("poll", region, loginId) }.getOrNull() ?: continue
+                            val isDone = ((answer as? kotlinx.serialization.json.JsonObject)?.get("done") as? kotlinx.serialization.json.JsonPrimitive)?.content == "true"
+                            if (isDone) {
+                                done = true
+                                val e = str(answer, "error")
+                                status = if (e != null) context.getString(R.string.wb_error, e)
+                                    else context.getString(R.string.wb_done, str(answer, "accountName")?.takeIf { it.isNotEmpty() } ?: "WorkBuddy")
+                            }
+                        }
+                        if (!done) status = context.getString(R.string.wb_error, "timeout")
+                    } catch (e: Exception) {
+                        status = context.getString(R.string.wb_error, e.message ?: e.javaClass.simpleName)
+                    }
+                    busy = false
+                }
+            }, enabled = !busy)
+            authUrl?.let { url ->
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DButton(stringResource(R.string.wb_reopen), { open(url) }, variant = BtnVariant.Outline)
+                    DButton(stringResource(R.string.wb_copy), {
+                        val cm = context.getSystemService(android.content.ClipboardManager::class.java)
+                        cm?.setPrimaryClip(android.content.ClipData.newPlainText("workbuddy-auth", url))
+                    }, variant = BtnVariant.Outline)
+                }
+            }
+        }
+    }
+}

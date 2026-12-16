@@ -110,7 +110,27 @@ export function apply(ctx, config = {}) {
     }],
     ['account/sign-out', async params => viewOf(await account().signOut(clientMetadata(params?.client, locale())))],
     ['account/tasks/running', () => ({ running: (ctx.get('agents')?.list() ?? []).some(isRunningAccountTask) })],
+    // WorkBuddy plugin sign-in bridge: the plugin registers its OAuth route on
+    // this same loopback webServer, but its settings card is web-only, so the
+    // phone has no entry. Proxy start/poll through the SDK channel; the plugin
+    // itself persists the credential into its vault on a successful poll.
+    ['workbuddy/oauth/start', params => workbuddyOAuth('start', params)],
+    ['workbuddy/oauth/poll', params => workbuddyOAuth('poll', params)],
   ])
+  async function workbuddyOAuth(action, params) {
+    const region = params?.region === 'global' ? 'global' : 'cn'
+    const origin = await loopback.listen()
+    const res = await fetch(`${origin}/plugins/dsh-connect-workbuddy/oauth?action=${action}&region=${region}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(action === 'poll' ? { loginId: String(params?.loginId ?? '') } : {}),
+    })
+    const text = await res.text()
+    let body
+    try { body = JSON.parse(text) } catch { body = { error: text.slice(0, 200) } }
+    if (res.status === 404) return { error: 'plugin-not-installed' }
+    return body
+  }
   const extensions = { resolve: method => methods.get(method), methods: () => [...methods.keys()] }
   ctx.provide('sdkExtensions', extensions)
 
