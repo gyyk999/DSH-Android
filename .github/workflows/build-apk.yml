@@ -28,9 +28,15 @@ jobs:
         env:
           OUT_DIR: ${{ github.workspace }}/toolchains/out/engine
         run: js/build-engine.sh
-      - name: Build debug APK
-        run: ./gradlew :app:assembleDebug -Pdsh.engineOut=${{ github.workspace }}/toolchains/out/engine -Pdsh.nativeOut=${{ github.workspace }}/toolchains/out/jniLibs --stacktrace
+      - name: Decode signing keystore
+        env:
+          DSH_KEYSTORE_B64: ${{ secrets.DSH_KEYSTORE_B64 }}
+        run: echo "$DSH_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/dsh-release.p12"
+      - name: Build release APK
+        env:
+          DSH_KEYSTORE_PASSWORD: ${{ secrets.DSH_KEYSTORE_PASSWORD }}
+        run: ./gradlew :app:assembleRelease -Pdsh.engineOut=${{ github.workspace }}/toolchains/out/engine -Pdsh.nativeOut=${{ github.workspace }}/toolchains/out/jniLibs -Pdsh.signing.storeFile=$RUNNER_TEMP/dsh-release.p12 -Pdsh.signing.storePassword=$DSH_KEYSTORE_PASSWORD -Pdsh.signing.keyAlias=dsh -Pdsh.signing.keyPassword=$DSH_KEYSTORE_PASSWORD --stacktrace
       - uses: actions/upload-artifact@v4
         with:
-          name: dsh-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          name: dsh-release-apk
+          path: app/build/outputs/apk/release/*.apk
