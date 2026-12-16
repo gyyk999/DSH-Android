@@ -80,6 +80,36 @@ class SettingsViewModel @Inject constructor(
             put("region", kotlinx.serialization.json.JsonPrimitive(region))
             if (loginId != null) put("loginId", kotlinx.serialization.json.JsonPrimitive(loginId))
         })
+    /** WorkBuddy plugin status (account/credits/check-in/models), proxied to its usage route. */
+    suspend fun workbuddyStatus(region: String): kotlinx.serialization.json.JsonElement =
+        engine.control().request("workbuddy/status", kotlinx.serialization.json.buildJsonObject {
+            put("region", kotlinx.serialization.json.JsonPrimitive(region))
+        })
+    suspend fun workbuddyCheckin(region: String): kotlinx.serialization.json.JsonElement =
+        engine.control().request("workbuddy/checkin", kotlinx.serialization.json.buildJsonObject {
+            put("region", kotlinx.serialization.json.JsonPrimitive(region))
+        })
+    suspend fun workbuddyRefreshModels(region: String): kotlinx.serialization.json.JsonElement =
+        engine.control().request("workbuddy/models/refresh", kotlinx.serialization.json.buildJsonObject {
+            put("region", kotlinx.serialization.json.JsonPrimitive(region))
+        })
+
+    /**
+     * Mirror the plugin's model roster into settings as a synthetic provider so the
+     * composer picker and default-model card can truly switch to WorkBuddy models.
+     * baseUrl stays blank: renderProfilePatch skips blank-baseUrl providers, so the
+     * plugin's own provider registration is never overwritten. Models are marked
+     * verified so picking one does not run the third-party connection probe.
+     */
+    suspend fun syncWorkBuddyProvider(region: String, models: List<String>) {
+        val id = if (region == "global") "workbuddy-global" else "workbuddy"
+        if (models.isEmpty()) { repo.deleteProvider(id); return }
+        repo.saveProvider(ProviderConfig(
+            id = id, preset = "workbuddy",
+            name = if (region == "global") "WorkBuddy 国际版" else "WorkBuddy 国内版",
+            baseUrl = "", models = models, enabled = true, verified = models,
+        ))
+    }
     val keyStatus = MutableStateFlow<String?>(null)
 
     val hasKey get() = secrets.read() != null

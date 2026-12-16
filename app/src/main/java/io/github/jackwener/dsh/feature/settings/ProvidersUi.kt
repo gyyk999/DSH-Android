@@ -121,7 +121,8 @@ fun ProvidersCard(vm: SettingsViewModel, onOpen: (String) -> Unit) {
     Text(stringResource(R.string.prov_group_desc), Modifier.padding(start = 4.dp, bottom = 8.dp), style = DshType.xs13, color = c.labelTertiary)
     val check by vm.modelCheck.collectAsStateWithLifecycle()
     SettingsCard {
-        s.providers.forEachIndexed { i, p ->
+        // WorkBuddy synthetic providers are managed on the WorkBuddy page, not edited here.
+        s.providers.filter { it.preset != "workbuddy" }.forEachIndexed { i, p ->
             SettingsRow(p.name, stringResource(R.string.prov_models_count, p.models.size) + " · " + (Uri.parse(p.baseUrl).host ?: p.baseUrl),
                 onClick = { onOpen(p.id) }, divider = i > 0,
                 trailing = { DSwitch(p.enabled, { vm.setProviderEnabled(p, it) }) })
@@ -137,7 +138,7 @@ fun ProvidersCard(vm: SettingsViewModel, onOpen: (String) -> Unit) {
                 mine?.message?.let { CheckMessage(it, mine.ok) }
             }
         }
-        SettingsRow(stringResource(R.string.prov_add), onClick = { onOpen(NEW_PROVIDER) }, divider = s.providers.isNotEmpty(), titleColor = c.link,
+        SettingsRow(stringResource(R.string.prov_add), onClick = { onOpen(NEW_PROVIDER) }, divider = s.providers.any { it.preset != "workbuddy" }, titleColor = c.link,
             leading = { DIcon(R.drawable.dsw_plus_outline, size = 16.dp, tint = c.link) })
     }
 }

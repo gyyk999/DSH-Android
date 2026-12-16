@@ -116,6 +116,9 @@ export function apply(ctx, config = {}) {
     // itself persists the credential into its vault on a successful poll.
     ['workbuddy/oauth/start', params => workbuddyOAuth('start', params)],
     ['workbuddy/oauth/poll', params => workbuddyOAuth('poll', params)],
+    ['workbuddy/status', params => workbuddyStatus(params)],
+    ['workbuddy/checkin', params => workbuddyRoute('POST', '/plugins/dsh-connect-workbuddy/checkin', params)],
+    ['workbuddy/models/refresh', params => workbuddyRoute('POST', '/plugins/dsh-connect-workbuddy/models/refresh', params)],
   ])
   async function workbuddyOAuth(action, params) {
     const region = params?.region === 'global' ? 'global' : 'cn'
@@ -130,6 +133,45 @@ export function apply(ctx, config = {}) {
     try { body = JSON.parse(text) } catch { body = { error: text.slice(0, 200) } }
     if (res.status === 404) return { error: 'plugin-not-installed' }
     return body
+  }
+  async function workbuddyRoute(method, path, params) {
+    const region = params?.region === 'global' ? 'global' : 'cn'
+    const origin = await loopback.listen()
+    const res = await fetch(`${origin}${path}?region=${region}`, { method })
+    const text = await res.text()
+    let body
+    try { body = JSON.parse(text) } catch { body = { error: text.slice(0, 200) } }
+    if (res.status === 404) return { error: 'plugin-not-installed' }
+    return body
+  }
+  // Trimmed status for the native WorkBuddy page: account, credits, check-in,
+  // model roster. The plugin's full usage document is card-sized; the phone
+  // page only renders these fields.
+  async function workbuddyStatus(params) {
+    const doc = await workbuddyRoute('GET', '/plugins/dsh-connect-workbuddy/usage', params)
+    if (doc.error) return doc
+    const poolAccounts = doc.pool?.accounts ?? []
+    return {
+      status: doc.status,
+      accountName: doc.accountName ?? '',
+      message: doc.message,
+      credits: doc.credits ? { total: doc.credits.total, expiringSoon: doc.credits.expiringSoon } : undefined,
+      creditsError: doc.creditsError,
+      checkin: doc.checkin ? { todayCheckedIn: doc.checkin.todayCheckedIn === true, active: doc.checkin.active !== false } : undefined,
+      checkinError: doc.checkinError,
+      accounts: (doc.accounts ?? []).map(a => ({
+        id: a.id, accountName: a.accountName, selected: a.selected === true,
+        credits: poolAccounts.find(p => p.accountId === a.id)?.credits,
+        checkedInToday: poolAccounts.find(p => p.accountId === a.id)?.checkedInToday,
+        current: poolAccounts.find(p => p.accountId === a.id)?.current === true,
+      })),
+      models: (doc.models ?? []).map(m => ({
+        id: m.id, name: m.name, creditMultiplier: m.creditMultiplier,
+        contextWindow: m.contextWindow, maxTokens: m.maxTokens,
+      })),
+      enabledModelIds: doc.enabledModelIds ?? [],
+      offModelIds: doc.offModelIds ?? [],
+    }
   }
   const extensions = { resolve: method => methods.get(method), methods: () => [...methods.keys()] }
   ctx.provide('sdkExtensions', extensions)

@@ -669,15 +669,45 @@ private fun HDividerSpaced() = io.github.jackwener.dsh.core.designsystem.HDivide
 private fun WorkBuddySection(vm: SettingsViewModel) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val settings by vm.settings.collectAsStateWithLifecycle()
     var region by rememberSaveable { mutableStateOf("cn") }
     var status by rememberSaveable { mutableStateOf<String?>(null) }
     var authUrl by rememberSaveable { mutableStateOf<String?>(null) }
     var busy by rememberSaveable { mutableStateOf(false) }
+    var doc by remember { mutableStateOf<kotlinx.serialization.json.JsonObject?>(null) }
+    var loading by remember { mutableStateOf(false) }
+    fun obj(el: kotlinx.serialization.json.JsonElement?) = el as? kotlinx.serialization.json.JsonObject
     fun str(el: kotlinx.serialization.json.JsonElement?, key: String): String? =
-        ((el as? kotlinx.serialization.json.JsonObject)?.get(key) as? kotlinx.serialization.json.JsonPrimitive)?.content
+        (obj(el)?.get(key) as? kotlinx.serialization.json.JsonPrimitive)?.content
+    fun num(el: kotlinx.serialization.json.JsonElement?, key: String): Double? =
+        (obj(el)?.get(key) as? kotlinx.serialization.json.JsonPrimitive)?.content?.toDoubleOrNull()
+    fun arr(el: kotlinx.serialization.json.JsonElement?, key: String) =
+        (obj(el)?.get(key) as? kotlinx.serialization.json.JsonArray)?.mapNotNull { obj(it) } ?: emptyList()
     fun open(url: String) {
         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
     }
+    suspend fun reload() {
+        loading = true
+        try {
+            val answer = obj(vm.workbuddyStatus(region))
+            doc = answer
+            if (answer != null && str(answer, "error") == null) {
+                val models = arr(answer, "models").mapNotNull { str(it, "id") }
+                val off = (answer["offModelIds"] as? kotlinx.serialization.json.JsonArray)
+                    ?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }?.toSet() ?: emptySet()
+                vm.syncWorkBuddyProvider(region, if (str(answer, "status") == "signed-in") models.filter { it !in off } else emptyList())
+            }
+        } catch (e: Exception) {
+            status = context.getString(R.string.wb_error, e.message ?: e.javaClass.simpleName)
+        }
+        loading = false
+    }
+    // The credential persists in the plugin vault; always read live status on entry
+    // instead of trusting page-local state (the old page never queried, so a
+    // signed-in account looked signed-out after leaving and re-entering).
+    LaunchedEffect(region) { reload() }
+    val signedIn = str(doc, "status") == "signed-in"
+    val providerId = if (region == "global") "workbuddy-global" else "workbuddy"
     Spacer(Modifier.height(8.dp))
     SettingsCard {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -685,9 +715,51 @@ private fun WorkBuddySection(vm: SettingsViewModel) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterPill(stringResource(R.string.wb_cn), region == "cn") { if (!busy) region = "cn" }
                 FilterPill(stringResource(R.string.wb_global), region == "global") { if (!busy) region = "global" }
+                Spacer(Modifier.weight(1f))
+                DButton(stringResource(R.string.wb_refresh), { scope.launch { reload() } }, variant = BtnVariant.Outline, size = BtnSize.Sm, enabled = !loading && !busy)
+            }
+            when {
+                str(doc, "error") == "plugin-not-installed" ->
+                    Text(stringResource(R.string.wb_no_plugin), style = DshType.body, color = Dsh.colors.labelPrimary)
+                loading && doc == null ->
+                    Text(stringResource(R.string.wb_loading), style = DshType.body, color = Dsh.colors.labelSecondary)
+                signedIn -> {
+                    val name = str(doc, "accountName")?.takeIf { it.isNotEmpty() } ?: "WorkBuddy"
+                    Text(stringResource(R.string.wb_signed_in, name), style = DshType.body, color = Dsh.colors.labelPrimary)
+                    val credits = obj(doc?.get("credits"))
+                    val total = num(credits, "total")
+                    if (total != null) Text(
+                        stringResource(R.string.wb_credits, if (total % 1.0 == 0.0) total.toLong().toString() else "%.2f".format(total)),
+                        style = DshType.body, color = Dsh.colors.labelPrimary)
+                    else str(doc, "creditsError")?.let {
+                        Text(stringResource(R.string.wb_credits_error, it), style = DshType.body, color = Dsh.colors.labelSecondary)
+                    }
+                    val checkin = obj(doc?.get("checkin"))
+                    val checked = str(checkin, "todayCheckedIn") == "true"
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            stringResource(if (checked) R.string.wb_checked_in else R.string.wb_not_checked_in),
+                            Modifier.weight(1f), style = DshType.body, color = Dsh.colors.labelPrimary)
+                        if (!checked) DButton(stringResource(R.string.wb_checkin), {
+                            scope.launch {
+                                runCatching { vm.workbuddyCheckin(region) }
+                                    .onFailure { status = context.getString(R.string.wb_error, it.message ?: "") }
+                                reload()
+                            }
+                        }, size = BtnSize.Sm, enabled = !busy)
+                    }
+                    arr(doc, "accounts").filter { str(it, "selected") != "true" }.forEach { a ->
+                        val n = str(a, "accountName")?.takeIf { it.isNotEmpty() } ?: str(a, "id")?.take(8) ?: ""
+                        val c = num(a, "credits")
+                        Text(
+                            n + if (c != null) " · " + context.getString(R.string.wb_credits_short, if (c % 1.0 == 0.0) c.toLong().toString() else "%.2f".format(c)) else "",
+                            style = DshType.body, color = Dsh.colors.labelSecondary)
+                    }
+                }
+                doc != null -> Text(stringResource(R.string.wb_signed_out), style = DshType.body, color = Dsh.colors.labelPrimary)
             }
             status?.let { Text(it, style = DshType.body, color = Dsh.colors.labelPrimary) }
-            DButton(stringResource(R.string.wb_start), {
+            DButton(stringResource(if (signedIn) R.string.wb_start_again else R.string.wb_start), {
                 if (busy) return@DButton
                 busy = true; status = null; authUrl = null
                 scope.launch {
@@ -707,7 +779,7 @@ private fun WorkBuddySection(vm: SettingsViewModel) {
                         while (!done && waited < 600) {
                             kotlinx.coroutines.delay(2000); waited += 2
                             val answer = runCatching { vm.workbuddyOAuth("poll", region, loginId) }.getOrNull() ?: continue
-                            val isDone = ((answer as? kotlinx.serialization.json.JsonObject)?.get("done") as? kotlinx.serialization.json.JsonPrimitive)?.content == "true"
+                            val isDone = str(answer, "done") == "true"
                             if (isDone) {
                                 done = true
                                 val e = str(answer, "error")
@@ -716,6 +788,7 @@ private fun WorkBuddySection(vm: SettingsViewModel) {
                             }
                         }
                         if (!done) status = context.getString(R.string.wb_error, "timeout")
+                        reload()
                     } catch (e: Exception) {
                         status = context.getString(R.string.wb_error, e.message ?: e.javaClass.simpleName)
                     }
@@ -731,6 +804,27 @@ private fun WorkBuddySection(vm: SettingsViewModel) {
                     }, variant = BtnVariant.Outline)
                 }
             }
+        }
+    }
+    if (signedIn) {
+        SettingsGroupTitle(stringResource(R.string.wb_models))
+        Text(stringResource(R.string.wb_models_desc), Modifier.padding(start = 4.dp, bottom = 8.dp), style = DshType.xs13, color = Dsh.colors.labelTertiary)
+        SettingsCard {
+            val models = arr(doc, "models")
+            if (models.isEmpty()) SettingsRow(stringResource(R.string.wb_models_empty), divider = false)
+            models.forEachIndexed { i, m ->
+                val id = str(m, "id") ?: return@forEachIndexed
+                val name = str(m, "name")?.takeIf { it.isNotEmpty() } ?: id
+                val mult = num(m, "creditMultiplier")
+                val desc = id + if (mult != null) " · " + context.getString(R.string.wb_multiplier, mult.toString().trimEnd('0').trimEnd('.')) else ""
+                SettingsRow(name, desc, onClick = { vm.setModel(providerId, id) }, divider = i > 0,
+                    trailing = {
+                        if (settings.choice.provider?.id == providerId && settings.choice.model == id)
+                            DIcon(R.drawable.dsw_check_outline, size = 16.dp, tint = Dsh.colors.labelPrimary)
+                    })
+            }
+            SettingsRow(stringResource(R.string.wb_models_refresh), divider = models.isNotEmpty(), titleColor = Dsh.colors.link,
+                onClick = { scope.launch { runCatching { vm.workbuddyRefreshModels(region) }; reload() } })
         }
     }
 }

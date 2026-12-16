@@ -922,4 +922,20 @@
     <string name="wb_error">Sign-in failed: %1$s</string>
     <string name="wb_reopen">Reopen authorization page</string>
     <string name="wb_copy">Copy authorization link</string>
+    <string name="wb_refresh">Refresh</string>
+    <string name="wb_loading">Reading sign-in state…</string>
+    <string name="wb_signed_in">Signed in: %1$s</string>
+    <string name="wb_signed_out">Not signed in</string>
+    <string name="wb_credits">Credit balance: %1$s</string>
+    <string name="wb_credits_short">credits %1$s</string>
+    <string name="wb_credits_error">Credits unavailable: %1$s</string>
+    <string name="wb_checked_in">Checked in today</string>
+    <string name="wb_not_checked_in">Not checked in today</string>
+    <string name="wb_checkin">Check in</string>
+    <string name="wb_start_again">Sign in again by QR</string>
+    <string name="wb_models">WorkBuddy models</string>
+    <string name="wb_models_desc">Tap to set as the default model; also switchable in the composer model menu.</string>
+    <string name="wb_models_empty">No models yet; refresh the catalog below</string>
+    <string name="wb_models_refresh">Refresh model catalog</string>
+    <string name="wb_multiplier">credit ×%1$s</string>
 </resources>

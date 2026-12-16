@@ -926,7 +926,7 @@
     <string name="upd_res_skipped">已跳过 %1$s</string>
     <string name="upd_res_failed">检查失败：%1$s</string>
     <string name="upd_view">查看</string>
-    <string name="wb_nav">WorkBuddy 登录</string>
+    <string name="wb_nav">WorkBuddy</string>
     <string name="wb_desc">通过扫码把 WorkBuddy 账号登录到本机插件。点开始后会打开授权页，用手机 WorkBuddy App 扫码确认，回到本页等待完成。</string>
     <string name="wb_cn">国内版</string>
     <string name="wb_global">国际版</string>
@@ -937,4 +937,20 @@
     <string name="wb_error">登录失败：%1$s</string>
     <string name="wb_reopen">重新打开授权页</string>
     <string name="wb_copy">复制授权链接</string>
+    <string name="wb_refresh">刷新</string>
+    <string name="wb_loading">正在读取登录状态…</string>
+    <string name="wb_signed_in">已登录：%1$s</string>
+    <string name="wb_signed_out">未登录</string>
+    <string name="wb_credits">积分余额：%1$s</string>
+    <string name="wb_credits_short">积分 %1$s</string>
+    <string name="wb_credits_error">积分读取失败：%1$s</string>
+    <string name="wb_checked_in">今日已签到</string>
+    <string name="wb_not_checked_in">今日未签到</string>
+    <string name="wb_checkin">签到</string>
+    <string name="wb_start_again">重新扫码登录</string>
+    <string name="wb_models">WorkBuddy 模型</string>
+    <string name="wb_models_desc">点选设为默认模型，新对话和输入框模型菜单里也能切换。</string>
+    <string name="wb_models_empty">暂无模型，点下面刷新模型目录</string>
+    <string name="wb_models_refresh">刷新模型目录</string>
+    <string name="wb_multiplier">积分倍率 ×%1$s</string>
 </resources>
