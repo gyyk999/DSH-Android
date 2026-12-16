@@ -203,7 +203,11 @@ class MainActivity : ComponentActivity() {
         if (accountState.loginVisible && platformPage == null) SignInDialog(account, onUseApiKey = {
             if (nav.onboardingOnStack()) nav.navigate(OnboardingKeyRoute) { launchSingleTop = true } else nav.openSettings(SettingsSection.Model.name)
         })
-        NavHost(nav, startDestination = HomeRoute, enterTransition = { fadeIn() }, exitTransition = { fadeOut() }) {
+        // Explicit pop transitions too: without them, predictive-back gesture exits use
+        // Navigation's default seekable scale-down while toolbar-arrow exits only fade,
+        // so the same page exit looked random (shrink+ghost overlap vs direct fade).
+        NavHost(nav, startDestination = HomeRoute, enterTransition = { fadeIn() }, exitTransition = { fadeOut() },
+            popEnterTransition = { fadeIn() }, popExitTransition = { fadeOut() }) {
             dshGraph(nav) { home }
         }
     }
