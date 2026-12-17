@@ -93,6 +93,12 @@ class SettingsViewModel @Inject constructor(
         engine.control().request("workbuddy/models/refresh", kotlinx.serialization.json.buildJsonObject {
             put("region", kotlinx.serialization.json.JsonPrimitive(region))
         })
+    /** Save WorkBuddy region settings (model visibility / thinking tiers / context budgets) via the plugin's Host endpoint. */
+    suspend fun workbuddySave(region: String, value: kotlinx.serialization.json.JsonObject): kotlinx.serialization.json.JsonElement =
+        engine.control().request("workbuddy/save", kotlinx.serialization.json.buildJsonObject {
+            put("region", kotlinx.serialization.json.JsonPrimitive(region))
+            put("value", value)
+        })
 
     /**
      * Mirror the plugin's model roster into settings as a synthetic provider so the

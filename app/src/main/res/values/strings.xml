@@ -953,4 +953,19 @@
     <string name="wb_models_empty">暂无模型，点下面刷新模型目录</string>
     <string name="wb_models_refresh">刷新模型目录</string>
     <string name="wb_multiplier">积分倍率 ×%1$s</string>
+    <string name="wb_manage">管理展示</string>
+    <string name="wb_manage_done">完成</string>
+    <string name="wb_manage_desc">勾选要展示的模型，没勾的在列表和模型菜单里都不显示。</string>
+    <string name="wb_models_none_shown">没有勾选展示的模型，点管理展示勾选</string>
+    <string name="wb_model_settings">模型设置</string>
+    <string name="wb_effort">思考强度</string>
+    <string name="wb_effort_default">默认%1$s</string>
+    <string name="wb_effort_none">此模型没有可选的思考档位</string>
+    <string name="wb_context">上下文 %1$s</string>
+    <string name="wb_max_output">最大输出 %1$s</string>
+    <string name="wb_images">支持图片</string>
+    <string name="wb_context_budget">上下文预算（tokens，空=默认）</string>
+    <string name="wb_context_budget_hint">限制本机发给该模型的上下文长度，改完保存到插件设置。</string>
+    <string name="wb_apply">应用</string>
+    <string name="wb_save_error">保存失败：%1$s</string>
 </resources>

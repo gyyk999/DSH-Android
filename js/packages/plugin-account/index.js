@@ -119,6 +119,7 @@ export function apply(ctx, config = {}) {
     ['workbuddy/status', params => workbuddyStatus(params)],
     ['workbuddy/checkin', params => workbuddyRoute('POST', '/plugins/dsh-connect-workbuddy/checkin', params)],
     ['workbuddy/models/refresh', params => workbuddyRoute('POST', '/plugins/dsh-connect-workbuddy/models/refresh', params)],
+    ['workbuddy/save', params => workbuddySave(params)],
   ])
   async function workbuddyOAuth(action, params) {
     const region = params?.region === 'global' ? 'global' : 'cn'
@@ -134,15 +135,58 @@ export function apply(ctx, config = {}) {
     if (res.status === 404) return { error: 'plugin-not-installed' }
     return body
   }
-  async function workbuddyRoute(method, path, params) {
+  async function workbuddyRoute(method, path, params, body) {
     const region = params?.region === 'global' ? 'global' : 'cn'
     const origin = await loopback.listen()
-    const res = await fetch(`${origin}${path}?region=${region}`, { method })
+    const res = await fetch(`${origin}${path}?region=${region}`, {
+      method,
+      ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+    })
     const text = await res.text()
     let body
     try { body = JSON.parse(text) } catch { body = { error: text.slice(0, 200) } }
     if (res.status === 404) return { error: 'plugin-not-installed' }
     return body
+  }
+  // Resolve a model's promotion/tier badge against the clock (the plugin card
+  // does the same at render time): absolute window + optional daily window in
+  // its named zone. Returns {label, color} or undefined.
+  function wbBadge(promos) {
+    if (!Array.isArray(promos)) return undefined
+    const now = Date.now()
+    const sorted = [...promos].sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0))
+    for (const promo of sorted) {
+      const badge = promo?.badge
+      if (!badge?.label) continue
+      const sch = promo.schedule
+      if (sch) {
+        if (sch.validFrom && now < Date.parse(sch.validFrom)) continue
+        if (sch.validUntil && now >= Date.parse(sch.validUntil)) continue
+        if (Array.isArray(sch.daily) && sch.daily.length > 0) {
+          let hm
+          try {
+            hm = new Intl.DateTimeFormat('en-GB', { timeZone: sch.timezone || 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(now))
+          } catch { hm = new Date(now).toTimeString().slice(0, 5) }
+          const mins = t => { const [h, m] = String(t).split(':').map(Number); return h * 60 + (m || 0) }
+          const cur = mins(hm)
+          const inside = sch.daily.some(w => {
+            const a = mins(w.start), b = mins(w.end)
+            return a <= b ? cur >= a && cur < b : cur >= a || cur < b
+          })
+          if (!inside) continue
+        }
+      }
+      return { label: badge.label, color: badge.color }
+    }
+    return undefined
+  }
+  // Save region settings (enabledModelIds / defaultThinkingEfforts /
+  // contextBudgets) through the plugin's own Host endpoint, which merges the
+  // posted slot into the live regions document.
+  async function workbuddySave(params) {
+    const region = params?.region === 'global' ? 'global' : 'cn'
+    const value = params?.value && typeof params.value === 'object' ? params.value : {}
+    return workbuddyRoute('POST', '/plugins/dsh-connect-workbuddy/__save', params, { field: 'regions', value: { [region]: value } })
   }
   // Trimmed status for the native WorkBuddy page: account, credits, check-in,
   // model roster. The plugin's full usage document is card-sized; the phone
@@ -167,10 +211,19 @@ export function apply(ctx, config = {}) {
       })),
       models: (doc.models ?? []).map(m => ({
         id: m.id, name: m.name, creditMultiplier: m.creditMultiplier,
-        contextWindow: m.contextWindow, maxTokens: m.maxTokens,
+        contextWindow: m.contextWindow, nativeContextWindow: m.nativeContextWindow,
+        maxTokens: m.maxTokens, supportsImages: m.supportsImages, busyLevel: m.busyLevel,
+        badge: wbBadge(m.promos),
+        reasoning: m.reasoning ? {
+          supportedEfforts: m.reasoning.supportedEfforts ?? [],
+          defaultEffort: m.reasoning.defaultEffort,
+          canDisableThinking: m.reasoning.canDisableThinking === true,
+        } : undefined,
       })),
       enabledModelIds: doc.enabledModelIds ?? [],
       offModelIds: doc.offModelIds ?? [],
+      defaultThinkingEfforts: doc.defaultThinkingEfforts ?? {},
+      contextBudgets: doc.contextBudgets ?? {},
     }
   }
   const extensions = { resolve: method => methods.get(method), methods: () => [...methods.keys()] }

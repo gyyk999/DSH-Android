@@ -693,9 +693,11 @@ private fun WorkBuddySection(vm: SettingsViewModel) {
             doc = answer
             if (answer != null && str(answer, "error") == null) {
                 val models = arr(answer, "models").mapNotNull { str(it, "id") }
-                val off = (answer["offModelIds"] as? kotlinx.serialization.json.JsonArray)
+                // enabledModelIds = the models the user ticked to show (empty = all).
+                // (offModelIds is unrelated: models offering an "off" thinking tier.)
+                val enabled = (answer["enabledModelIds"] as? kotlinx.serialization.json.JsonArray)
                     ?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }?.toSet() ?: emptySet()
-                vm.syncWorkBuddyProvider(region, if (str(answer, "status") == "signed-in") models.filter { it !in off } else emptyList())
+                vm.syncWorkBuddyProvider(region, if (str(answer, "status") == "signed-in") models.filter { enabled.isEmpty() || it in enabled } else emptyList())
             }
         } catch (e: Exception) {
             status = context.getString(R.string.wb_error, e.message ?: e.javaClass.simpleName)
@@ -807,24 +809,8 @@ private fun WorkBuddySection(vm: SettingsViewModel) {
         }
     }
     if (signedIn) {
-        SettingsGroupTitle(stringResource(R.string.wb_models))
-        Text(stringResource(R.string.wb_models_desc), Modifier.padding(start = 4.dp, bottom = 8.dp), style = DshType.xs13, color = Dsh.colors.labelTertiary)
-        SettingsCard {
-            val models = arr(doc, "models")
-            if (models.isEmpty()) SettingsRow(stringResource(R.string.wb_models_empty), divider = false)
-            models.forEachIndexed { i, m ->
-                val id = str(m, "id") ?: return@forEachIndexed
-                val name = str(m, "name")?.takeIf { it.isNotEmpty() } ?: id
-                val mult = num(m, "creditMultiplier")
-                val desc = id + if (mult != null) " · " + context.getString(R.string.wb_multiplier, mult.toString().trimEnd('0').trimEnd('.')) else ""
-                SettingsRow(name, desc, onClick = { vm.setModel(providerId, id) }, divider = i > 0,
-                    trailing = {
-                        if (settings.choice.provider?.id == providerId && settings.choice.model == id)
-                            DIcon(R.drawable.dsw_check_outline, size = 16.dp, tint = Dsh.colors.labelPrimary)
-                    })
-            }
-            SettingsRow(stringResource(R.string.wb_models_refresh), divider = models.isNotEmpty(), titleColor = Dsh.colors.link,
-                onClick = { scope.launch { runCatching { vm.workbuddyRefreshModels(region) }; reload() } })
-        }
+        WorkBuddyModelsCard(vm, doc, region, providerId,
+            onRefreshCatalog = { scope.launch { runCatching { vm.workbuddyRefreshModels(region) }; reload() } },
+            onSaved = { scope.launch { reload() } })
     }
 }
