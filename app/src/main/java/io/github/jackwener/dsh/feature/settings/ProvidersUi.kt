@@ -162,7 +162,7 @@ fun DefaultModelCard(vm: SettingsViewModel) {
     val s by vm.settings.collectAsStateWithLifecycle()
     val choice = s.choice
     SettingsGroupTitle(stringResource(R.string.set_default_model))
-    val enabled = s.providers.filter { it.enabled }
+    val enabled = s.providers.filter { it.enabled && it.preset != "workbuddy" }
     // A long list gets a search field (model id, display name, provider); the selected model stays listed.
     val searchable = ModelSearch.shown(DEEPSEEK_MODELS.size + enabled.sumOf { it.models.size })
     var query by remember { mutableStateOf("") }
@@ -194,6 +194,8 @@ fun DefaultModelCard(vm: SettingsViewModel) {
         }
         if (choice.isDeepSeek) SettingsRow(stringResource(R.string.effort), stringResource(R.string.effort_desc), stacked = true) {
             Segmented(Effort.entries.map { it.label }, s.effort.ordinal, { vm.setEffort(Effort.entries[it]) })
+        } else if (choice.provider?.preset == "workbuddy") {
+            // WorkBuddy tiers live on the WorkBuddy page; nothing to pick here.
         } else {
             // The levels the engine reported for the model (#46); 默认 = none sent.
             val levels = s.reasoning?.levels.orEmpty()
