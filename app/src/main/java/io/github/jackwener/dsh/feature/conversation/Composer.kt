@@ -257,7 +257,16 @@ fun Composer(
     val account = LocalAccount.current
     val deepSeekMeta = account?.deepSeekModels?.collectAsStateWithLifecycle()?.value ?: emptyMap()
     androidx.compose.runtime.LaunchedEffect(modelOpen) {
-        if (!modelOpen) modelQuery = "" else account?.refreshDeepSeekModels()
+        if (!modelOpen) modelQuery = "" else {
+            account?.refreshDeepSeekModels()
+            // First listing can take seconds (or fail once): retry while the
+            // menu stays open until a badge lands, instead of needing a reopen.
+            repeat(3) {
+                kotlinx.coroutines.delay(6_000)
+                if (account?.deepSeekModels?.value?.values?.any { it.badgeLabel != null } == true) return@LaunchedEffect
+                account?.refreshDeepSeekModels()
+            }
+        }
     }
     var modeOpen by remember { mutableStateOf(false) }
     var confirmFull by remember { mutableStateOf(false) }

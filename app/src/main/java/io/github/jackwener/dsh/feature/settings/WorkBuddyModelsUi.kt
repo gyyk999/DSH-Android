@@ -215,21 +215,22 @@ fun WorkBuddyModelsCard(
                         if (wbStr(m, "supportsImages") == "true") stringResource(R.string.wb_images) else null,
                     ).joinToString(" · ")
                     if (meta.isNotEmpty()) Text(meta, style = DshType.xxs12, color = c.labelTertiary)
-                    // Context budget as tiers (like reasoning effort), derived from the
-                    // model's real window: standard steps below it plus the full window.
-                    // No hand-typed numbers. 默认 = catalog window, no budget saved.
+                    // Context budget as sparse tiers (like reasoning effort):
+                    // 300K / 600K below the model's real maximum, and the maximum
+                    // itself as the top tier (960K model -> 960K, 1M -> 1M).
+                    // 默认 = the model's actual maximum, no budget saved.
                     val maxCtx = nativeCtx ?: ctx
                     if (maxCtx != null && maxCtx > 0) {
                         Text(stringResource(R.string.wb_context_budget), style = DshType.xxs12, color = c.labelSecondary)
-                        val steps = listOf(131_072L, 262_144L, 524_288L, 786_432L)
-                        val tiers = (steps.filter { it < maxCtx } + maxCtx +
-                            listOfNotNull(budgets[id]?.takeIf { it in 1 until maxCtx })).distinct().sorted()
+                        fun tierLabel(t: Long) = Fmt.tokens(t).replace(".0K", "K").replace(".0M", "M")
+                        val tiers = (listOf(300_000L, 600_000L).filter { it < maxCtx } + maxCtx).distinct().sorted()
                         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            FilterPill(stringResource(R.string.wb_context_default, Fmt.tokens(ctx ?: maxCtx)), budgets[id] == null) {
+                            FilterPill(stringResource(R.string.wb_context_default, tierLabel(maxCtx)),
+                                budgets[id] == null || budgets[id] == maxCtx) {
                                 val next = budgets - id; budgetDraft = next; save(budgetMap = next)
                             }
-                            tiers.forEach { t ->
-                                FilterPill(Fmt.tokens(t), budgets[id] == t) {
+                            tiers.filter { it != maxCtx }.forEach { t ->
+                                FilterPill(tierLabel(t), budgets[id] == t) {
                                     val next = budgets + (id to t); budgetDraft = next; save(budgetMap = next)
                                 }
                             }

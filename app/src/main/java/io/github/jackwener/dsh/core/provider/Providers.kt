@@ -159,6 +159,12 @@ data class ModelDisplayMeta(
     val multiplier: Double? = null,
     val badgeLabel: String? = null,
     val badgeColor: String? = null,
+    /** WorkBuddy plugin reasoning tiers (supportedEfforts, plus "off" when the
+     *  model can disable thinking) — the composer's selector for WB models. */
+    val efforts: List<String> = emptyList(),
+    val defaultEffort: String? = null,
+    /** The tier saved in the plugin (defaultThinkingEfforts), null = plugin default. */
+    val currentEffort: String? = null,
 )
 
 /** One extra request header. [value] is empty for a [secret] one (the value lives in SecretStore). */

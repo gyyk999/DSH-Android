@@ -166,6 +166,7 @@ fun DefaultModelCard(vm: SettingsViewModel) {
     val enabled = s.providers.filter { it.enabled && it.preset != "workbuddy" }
     val account = LocalAccount.current
     val deepSeekMeta = account?.deepSeekModels?.collectAsStateWithLifecycle()?.value ?: emptyMap()
+    val catalogStatus = account?.deepSeekCatalogStatus?.collectAsStateWithLifecycle()?.value
     androidx.compose.runtime.LaunchedEffect(Unit) { account?.refreshDeepSeekModels() }
     // A long list gets a search field (model id, display name, provider); the selected model stays listed.
     val searchable = ModelSearch.shown(DEEPSEEK_MODELS.size + enabled.sumOf { it.models.size })
@@ -216,6 +217,10 @@ fun DefaultModelCard(vm: SettingsViewModel) {
             }
         }
     }
+    // Catalog (1214 badge) status: tap to force-refresh. Says why when there is no badge.
+    if (catalogStatus != null) Text(catalogStatus, Modifier.padding(start = 4.dp, top = 8.dp)
+        .androidx.compose.foundation.clickable { account?.refreshDeepSeekModels(force = true) },
+        style = DshType.xxs12, color = c.labelTertiary)
 }
 
 /** Add (preset list → [onPreset] opens the editor for it) or edit one provider ([presetId]: the new provider's preset). */

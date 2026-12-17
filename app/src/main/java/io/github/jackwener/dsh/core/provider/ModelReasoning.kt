@@ -108,9 +108,26 @@ object ReasoningLevels {
      * declaration; after the user changed the declaration (the engine reads it at its next start)
      * what the engine will resolve it to; null = not known yet (no engine start since the model was added).
      */
+    /** WorkBuddy tier labels, same words as the WorkBuddy settings page. */
+    private val WB_LABELS = mapOf(
+        "off" to "关闭", "minimal" to "极低", "low" to "低", "medium" to "中",
+        "high" to "高", "xhigh" to "极高", "max" to "最高", "auto" to "自动",
+    )
+
     fun of(p: ProviderConfig, model: String, catalog: Map<String, ModelReasoning>): ModelReasoning? {
         val decl = p.limits[model]?.reasoning
         val known = catalog[key(p.id, model)]
+        // WorkBuddy synthetic providers: the engine family table knows nothing
+        // about plugin models; the tiers the plugin itself reports (carried in
+        // modelMeta at sync time) are the selector — exactly the settings
+        // page's tiers, no invented levels.
+        val meta = p.modelMeta[model]
+        if (p.preset == "workbuddy" && meta != null && meta.efforts.isNotEmpty()) {
+            return ModelReasoning(
+                meta.efforts.distinct().map { ReasoningLevel(it, WB_LABELS[it] ?: label(it)) },
+                default = meta.defaultEffort?.takeIf { d -> d in meta.efforts },
+            )
+        }
         return when {
             known != null && known.decl == decl -> known
             decl != null -> decl.reasoning()

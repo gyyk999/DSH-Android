@@ -978,4 +978,10 @@
     <string name="kernel_deleted">Deleted kernel %1$s</string>
     <string name="kernel_incompatible">Incompatible with this app</string>
     <string name="kernel_note">Old kernels are never auto-deleted — switch and delete them yourself. Packages are SHA-256 verified and discarded on mismatch. Switching restarts the engine; data written by a newer kernel may not be readable by an older one — the pre-switch backup lives in kernel-backups.</string>
+    <string name="kernel_versions">Versions</string>
+    <string name="kernel_desc_short">Switching restarts the engine; a failed boot rolls back.</string>
+    <string name="kernel_note_short">Old kernels are never auto-deleted. Packages are SHA-256 verified.</string>
+    <string name="kernel_engine_failed">The engine failed to start and rolled back. See Extensions or Settings → About for the log.</string>
+    <string name="kernel_check_failed">Update check failed — cannot reach GitHub.</string>
+    <string name="ext_status_stale">Unknown (engine not running)</string>
 </resources>

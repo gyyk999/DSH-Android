@@ -160,7 +160,36 @@ open class ConversationController(
     /** 推理强度 of this conversation's third-party model ([level] null = its default). */
     fun setReasoning(level: String?) = viewModelScope.launch {
         val cur = model.value.selection
-        if (!cur.isDeepSeek) store.setModel(sessionId.value, cur.copy(effort = level))
+        if (cur.isDeepSeek) return@launch
+        store.setModel(sessionId.value, cur.copy(effort = level))
+        // WorkBuddy tiers belong to the plugin: write the pick back to its
+        // defaultThinkingEfforts so the menu and the WorkBuddy page agree,
+        // and mirror it into modelMeta for the chip/menu selected state.
+        val provider = settings.value.providers.firstOrNull { it.id == cur.provider }
+        if (provider?.preset != "workbuddy") return@launch
+        val region = if (provider.id == "workbuddy-global") "global" else "cn"
+        runCatching {
+            val status = engine.control().request("workbuddy/status",
+                kotlinx.serialization.json.buildJsonObject {
+                    put("region", kotlinx.serialization.json.JsonPrimitive(region))
+                }) as? kotlinx.serialization.json.JsonObject
+            val saved = (status?.get("defaultThinkingEfforts") as? kotlinx.serialization.json.JsonObject)
+                ?.entries?.mapNotNull { (k, v) ->
+                    (v as? kotlinx.serialization.json.JsonPrimitive)?.content?.let { k to it }
+                }?.toMap() ?: emptyMap()
+            val next = if (level == null) saved - cur.model else saved + (cur.model to level)
+            engine.control().request("workbuddy/save", kotlinx.serialization.json.buildJsonObject {
+                put("region", kotlinx.serialization.json.JsonPrimitive(region))
+                put("value", kotlinx.serialization.json.buildJsonObject {
+                    put("defaultThinkingEfforts", kotlinx.serialization.json.buildJsonObject {
+                        next.forEach { (k, v) -> put(k, kotlinx.serialization.json.JsonPrimitive(v)) }
+                    })
+                })
+            })
+            settingsRepo.saveProvider(provider.copy(modelMeta = provider.modelMeta.mapValues { (id, meta) ->
+                if (id == cur.model) meta.copy(currentEffort = level) else meta
+            }))
+        }
     }
 
     /** The screen is in front again: its session counts as seen (unread dot, notification). */

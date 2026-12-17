@@ -95,6 +95,10 @@ class AccountRepository @Inject constructor(
     val deepSeekModels: StateFlow<Map<String, DeepSeekModelMeta>> = _deepSeekModels.asStateFlow()
     @Volatile private var deepSeekModelsAt = 0L
 
+    /** Human-readable catalog status (badge / no badge / why), for the settings page. */
+    private val _deepSeekCatalogStatus = MutableStateFlow<String?>(null)
+    val deepSeekCatalogStatus: StateFlow<String?> = _deepSeekCatalogStatus.asStateFlow()
+
     private val _avatar = MutableStateFlow(loadAvatar())
     val avatar: StateFlow<Bitmap?> = _avatar.asStateFlow()
 
@@ -264,20 +268,42 @@ class AccountRepository @Inject constructor(
         deepSeekModelsAt = now
         scope.launch {
             try {
-                val d = call("deepseek/models") as? JsonObject ?: return@launch
+                val d = call("deepseek/models") as? JsonObject
+                    ?: run { _deepSeekCatalogStatus.value = "目录拉取失败：引擎无响应"; return@launch }
                 val models = d.a("models").orEmpty().mapNotNull { e ->
                     val m = e as? JsonObject ?: return@mapNotNull null
                     val id = m.s("id") ?: return@mapNotNull null
                     DeepSeekModelMeta(id, m.s("name"), m.s("description"), m.o("badge")?.s("label"))
                 }
+                val routes = d.a("routes").orEmpty().mapNotNull { it as? JsonObject }
+                val badge = models.firstNotNullOfOrNull { it.badgeLabel }
+                _deepSeekCatalogStatus.value = when {
+                    badge != null -> "模型目录已更新 · 快照 $badge"
+                    models.isEmpty() -> "模型目录为空：未登录 DeepSeek 账号且未填 API key 时拉不到目录（徽标）"
+                    else -> {
+                        val detail = routes.joinToString("；") { r ->
+                            val err = r.s("error")
+                            if (err != null) "${r.s("route")} 失败 $err"
+                            else "${r.s("route")} ${r.s("count") ?: "?"} 个模型、无徽标"
+                        }
+                        "目录已拉取但无徽标（$detail）"
+                    }
+                }
                 if (models.isEmpty()) return@launch
-                _deepSeekModels.value = models.associateBy { it.id }
-                prefs.edit().putString(K_DS_MODELS, models.joinToString("\n") {
+                // Never let a badge-less fetch erase a cached badge.
+                val merged = models.associateBy { it.id }.mapValues { (id, m) ->
+                    if (m.badgeLabel == null) m.copy(badgeLabel = _deepSeekModels.value[id]?.badgeLabel) else m
+                }
+                _deepSeekModels.value = merged
+                prefs.edit().putString(K_DS_MODELS, merged.values.joinToString("\n") {
                     listOf(it.id, it.name.orEmpty(), it.description.orEmpty(), it.badgeLabel.orEmpty())
                         .joinToString("\t") { f -> f.replace("\t", " ").replace("\n", " ") }
                 }).apply()
             } catch (e: Exception) {
                 Log.w(TAG, "deepseek catalog refresh failed", e)
+                _deepSeekCatalogStatus.value =
+                    if (e.message?.contains("channel closed") == true) "目录拉取失败：引擎没能启动"
+                    else "目录拉取失败：${e.message ?: e.javaClass.simpleName}"
             }
         }
     }

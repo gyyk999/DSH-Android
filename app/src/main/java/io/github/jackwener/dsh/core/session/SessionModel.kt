@@ -36,8 +36,10 @@ data class ResolvedModel(
 ) {
     /** DeepSeek effort (the chip and the menu; meaningless for a third-party model). */
     val effort: Effort get() = Effort.of(selection.effort)
-    /** The third-party level the conversation saved (null = the model's default). */
+    /** The third-party level in effect (null = the model's default). WorkBuddy
+     *  tiers are the plugin's own setting, so an unsaved session follows it. */
     val reasoningChoice: String? get() = selection.effort.takeUnless { selection.isDeepSeek }
+        ?: choice.provider?.takeIf { it.preset == "workbuddy" }?.modelMeta?.get(choice.model)?.currentEffort
     /** The third-party model's reasoning selector from [catalog] (null for DeepSeek, or while unknown). */
     fun reasoning(catalog: Map<String, ModelReasoning>): ModelReasoning? = choice.provider?.let { ReasoningLevels.of(it, choice.model, catalog) }
 }
@@ -72,7 +74,10 @@ object SessionModels {
     fun pick(current: SessionModel, provider: String, model: String, st: Settings): SessionModel = when {
         provider.isEmpty() -> SessionModel("", model, current.effort.takeIf { current.isDeepSeek } ?: st.effort.id)
         provider == current.provider && model == current.model -> current
-        else -> SessionModel(provider, model, st.reasoningChoices[ReasoningLevels.key(provider, model)])
+        else -> SessionModel(provider, model,
+            st.providers.firstOrNull { it.id == provider && it.preset == "workbuddy" }
+                ?.modelMeta?.get(model)?.currentEffort
+                ?: st.reasoningChoices[ReasoningLevels.key(provider, model)])
     }
 
     /**
@@ -82,6 +87,11 @@ object SessionModels {
      */
     fun route(m: SessionModel, st: Settings, catalog: Map<String, ModelReasoning>, deepSeekRoute: String): EngineRoute {
         if (m.isDeepSeek) return EngineRoute(deepSeekRoute, m.model, Effort.of(m.effort).id)
+        // WorkBuddy: the plugin applies its own saved tier; sending a level the
+        // plugin route may not accept would break the route. Menu picks are
+        // written back to the plugin instead (ConversationController).
+        if (st.providers.firstOrNull { it.id == m.provider }?.preset == "workbuddy")
+            return EngineRoute(m.provider, m.model, "")
         val reasoning = st.providers.firstOrNull { it.id == m.provider }?.let { ReasoningLevels.of(it, m.model, catalog) }
         return EngineRoute(m.provider, m.model, ReasoningLevels.effective(reasoning, m.effort).orEmpty())
     }

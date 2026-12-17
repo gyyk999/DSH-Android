@@ -994,4 +994,10 @@
     <string name="kernel_deleted">已删除内核 %1$s</string>
     <string name="kernel_incompatible">与当前 App 不兼容</string>
     <string name="kernel_note">旧版本不会自动删除，自己切换、自己删。下载包经 SHA-256 校验，不过直接丢弃。切换会重启引擎；新内核写过的数据旧内核可能读不了，切换前备份在应用数据 kernel-backups 目录。</string>
+    <string name="kernel_versions">版本</string>
+    <string name="kernel_desc_short">切换会重启引擎，启动失败自动回滚。</string>
+    <string name="kernel_note_short">旧版本不会自动删除，自己切换、自己删。下载包经 SHA-256 校验。</string>
+    <string name="kernel_engine_failed">引擎没能启动，已回滚到之前的内核。详情见「扩展」页或设置→关于的日志。</string>
+    <string name="kernel_check_failed">检查更新失败，网络连不上 GitHub。</string>
+    <string name="ext_status_stale">状态未知（引擎未运行）</string>
 </resources>

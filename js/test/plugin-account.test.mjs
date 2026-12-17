@@ -97,8 +97,10 @@ test('deepseek/models returns the listing badge (snapshot) and description', asy
         { provider: route, id: 'deepseek-v4-pro', name: 'DeepSeek-V4-Pro' },
       ]
       return [
+        // Real engine 0.3 shape: listing decode already extracted
+        // client_metadata["deepseek-harness"].badge into LlmModelInfo.badge.
         { provider: route, id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash',
-          client_metadata: { 'deepseek-harness': { badge: { text: { en: '1214', zh: '1214' }, tone: 'info' } } } },
+          badge: { text: { en: '1214' }, tone: 'info' } },
       ]
     },
   }
@@ -108,6 +110,9 @@ test('deepseek/models returns the listing badge (snapshot) and description', asy
   assert.deepEqual(out, { models: [
     { id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash', description: 'desc', badge: { label: '1214', tone: 'info' } },
     { id: 'deepseek-v4-pro', name: 'DeepSeek-V4-Pro' },
+  ], routes: [
+    { route: 'deepseek-account', count: 2, badges: [] },
+    { route: 'deepseek-official', count: 1, badges: ['1214'] },
   ] })
   ctx.effects.forEach(fn => fn())
 })

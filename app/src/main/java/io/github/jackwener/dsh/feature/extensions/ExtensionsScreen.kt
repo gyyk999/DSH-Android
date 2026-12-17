@@ -171,7 +171,12 @@ private fun EngineGate(vm: ExtensionsViewModel) {
         // Only a dead / unreachable engine is 引擎没能启动; an answer the app could not read is not (the engine runs).
         engine is EngineState.Failed || error?.code == ExtCodes.ENGINE_UNAVAILABLE -> SettingsCard(Modifier.padding(top = 12.dp)) {
             SettingsRow(stringResource(R.string.ext_engine_failed),
-                (engine as? EngineState.Failed)?.message?.lineSequence()?.firstOrNull()?.take(200) ?: error?.let { ExtText.error(context, it) },
+                // The Failed message carries the engine log tail after the first
+                // line ("sdk channel closed" alone says nothing): show the tail.
+                (engine as? EngineState.Failed)?.message?.let { msg ->
+                    msg.lineSequence().drop(1).filter { it.isNotBlank() }.toList()
+                        .takeLast(8).joinToString("\n").take(1200).ifEmpty { msg.take(200) }
+                } ?: error?.let { ExtText.error(context, it) },
                 divider = false, leading = { StateDot(DotKind.Error) })
             SettingsRow(stringResource(R.string.ext_safe_mode_start), stringResource(R.string.ext_safe_mode_start_desc), stacked = true) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -238,6 +243,7 @@ internal fun Notice(text: String, tone: Tone, busy: Boolean = false, action: (@C
 
 @Composable
 private fun PluginsTab(vm: ExtensionsViewModel, open: (Route) -> Unit) {
+    val engine by vm.engineState.collectAsStateWithLifecycle()
     val c = Dsh.colors
     val context = LocalContext.current
     val list by vm.store.list.collectAsStateWithLifecycle()
@@ -278,7 +284,7 @@ private fun PluginsTab(vm: ExtensionsViewModel, open: (Route) -> Unit) {
     SettingsCard {
         if (plugins.isEmpty()) EmptyNote(stringResource(R.string.ext_none_installed))
         plugins.forEachIndexed { i, p ->
-            PluginRow(p, divider = i > 0, busy = p.name in busy, onOpen = { open(PluginRoute(p.name)) }, onToggle = { vm.setEnabled(p.name, it) })
+            PluginRow(p, divider = i > 0, busy = p.name in busy, stale = engine !is EngineState.Ready, onOpen = { open(PluginRoute(p.name)) }, onToggle = { vm.setEnabled(p.name, it) })
             errors[p.name]?.let { e -> Text(ExtText.error(context, e), Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp), style = DshType.xxs12, color = c.error) }
         }
     }
@@ -313,11 +319,11 @@ private fun PluginsTab(vm: ExtensionsViewModel, open: (Route) -> Unit) {
 }
 
 @Composable
-internal fun PluginRow(p: ExtPlugin, divider: Boolean, busy: Boolean, onOpen: () -> Unit, onToggle: (Boolean) -> Unit) {
+internal fun PluginRow(p: ExtPlugin, divider: Boolean, busy: Boolean, stale: Boolean = false, onOpen: () -> Unit, onToggle: (Boolean) -> Unit) {
     val c = Dsh.colors
     val context = LocalContext.current
-    SettingsRow(p.displayTitle, statusLine(p), divider = divider, onClick = onOpen,
-        leading = { PluginIcon(p.iconDataUrl, statusDot(p)) },
+    SettingsRow(p.displayTitle, statusLine(p, stale), divider = divider, onClick = onOpen,
+        leading = { PluginIcon(p.iconDataUrl, if (stale) DotKind.Idle else statusDot(p)) },
         trailing = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 p.version?.let { Text(it, style = DshType.mono11, color = c.labelTertiary, maxLines = 1) }
@@ -342,10 +348,15 @@ internal fun statusDot(p: ExtPlugin) = when (p.status) {
 
 /** "npm · 运行中 · 2 个工具" (§9.2). */
 @Composable
-internal fun statusLine(p: ExtPlugin): String {
+internal fun statusLine(p: ExtPlugin, stale: Boolean = false): String {
     val parts = mutableListOf<String>()
     if (p.malformed) return stringResource(R.string.err_bad_entry_short)
     sourceLabel(p.source?.kind)?.let { parts += it }
+    // Engine down: the list is the last cached state, not live truth.
+    if (stale) {
+        parts += stringResource(R.string.ext_status_stale)
+        return parts.joinToString(" · ")
+    }
     parts += when (p.status) {
         ExtStatus.ACTIVE -> listOfNotNull(stringResource(R.string.ext_status_active),
             p.tools.size.takeIf { it > 0 }?.let { stringResource(R.string.ext_count_tools, it) },

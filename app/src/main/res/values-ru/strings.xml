@@ -963,4 +963,10 @@
     <string name="kernel_deleted">Deleted kernel %1$s</string>
     <string name="kernel_incompatible">Incompatible with this app</string>
     <string name="kernel_note">Old kernels are never auto-deleted — switch and delete them yourself. Packages are SHA-256 verified and discarded on mismatch. Switching restarts the engine; data written by a newer kernel may not be readable by an older one — the pre-switch backup lives in kernel-backups.</string>
+    <string name="kernel_versions">Версии</string>
+    <string name="kernel_desc_short">Переключение перезапускает движок; сбой откатывается.</string>
+    <string name="kernel_note_short">Старые ядра не удаляются автоматически. Пакеты проверяются по SHA-256.</string>
+    <string name="kernel_engine_failed">Движок не запустился, выполнен откат. Подробности в «Расширениях» или логе.</string>
+    <string name="kernel_check_failed">Не удалось проверить обновления — нет связи с GitHub.</string>
+    <string name="ext_status_stale">Неизвестно (движок не запущен)</string>
 </resources>

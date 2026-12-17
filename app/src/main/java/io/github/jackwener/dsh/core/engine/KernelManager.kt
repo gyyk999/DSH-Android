@@ -70,6 +70,7 @@ object KernelManager {
     private fun activeFile(context: Context) = File(context.filesDir, "engine-active")
     private fun pendingFile(context: Context) = File(context.filesDir, "engine-pending")
     private fun trialFile(context: Context) = File(context.filesDir, "engine-trial-started")
+    private fun bootedFile(context: Context) = File(context.filesDir, "engine-booted")
 
     // ---- bundled slot -------------------------------------------------------
 
@@ -90,10 +91,20 @@ object KernelManager {
             minAppVersionCode = 0, abi = "", sizeBytes = if (dir.exists()) dir.walkTopDown().sumOf { it.length() } else 0L)
     }
 
+    /** A slot is only trusted when its marker, entry point and version all agree. */
+    private fun slotIntact(dir: File, version: String): Boolean =
+        File(dir, ".installed").exists() &&
+            File(dir, "node_modules/@dsh-android/bundle-android/main.mjs").exists() &&
+            runCatching { File(dir, "engine-version.txt").readText().trim() }.getOrNull() == version
+
     private fun ensureBundled(context: Context): File {
         val slot = bundledSlot(context)
         val dir = File(slotsRoot(context), slot.id)
-        if (File(dir, ".installed").exists()) return dir
+        // Self-heal: a half-unpacked or corrupted bundled slot is re-unpacked
+        // instead of failing every boot with the same dead engine.
+        if (slotIntact(dir, slot.version) &&
+            runCatching { File(dir, ".installed").readText().trim() }.getOrNull()?.let { it == slot.sha256 || it == slot.sha256.take(16) } == true) return dir
+        Log.w(TAG, "bundled kernel slot missing/corrupt; re-unpacking ${slot.version}")
         // Migrate the pre-slot layout (files/engine/<sha16>) instead of re-unpacking ~40MB.
         val legacy = File(context.filesDir, "engine/" + slot.sha256.take(16))
         dir.deleteRecursively()
@@ -120,7 +131,7 @@ object KernelManager {
         File(dir, "slot.meta").outputStream().use { p.store(it, "dsh kernel slot") }
     }
 
-    private fun readMeta(dir: File): KernelSlot? {
+    private fun readMeta(context: Context, dir: File): KernelSlot? {
         val f = File(dir, "slot.meta")
         if (!f.exists()) return null
         val p = Properties().apply { runCatching { f.inputStream().use { load(it) } } }
@@ -129,7 +140,12 @@ object KernelManager {
             id = id,
             version = p.getProperty("version") ?: id,
             sha256 = p.getProperty("sha256") ?: "",
-            bundled = p.getProperty("bundled") == "true",
+            // Only the CURRENT apk's bundled slot is "bundled". A previous
+            // apk's bundled slot left on disk is a normal old kernel:
+            // switchable and deletable like any downloaded one. Treating it
+            // as bundled made install() boot the new engine no matter what
+            // the active pointer said, so switching/rollback to it was fake.
+            bundled = id == bundledSlot(context).id,
             installed = File(dir, ".installed").exists(),
             installedAt = p.getProperty("installedAt")?.toLongOrNull() ?: 0L,
             minAppVersionCode = p.getProperty("minAppVersionCode")?.toIntOrNull() ?: 0,
@@ -143,7 +159,7 @@ object KernelManager {
         val bundled = bundledSlot(context)
         val downloaded = slotsRoot(context).listFiles()
             ?.filter { it.isDirectory && it.name != bundled.id && !it.name.startsWith(".") }
-            ?.mapNotNull { readMeta(it) }
+            ?.mapNotNull { readMeta(context, it) }
             ?.sortedByDescending { it.installedAt } ?: emptyList()
         return listOf(bundled) + downloaded
     }
@@ -190,13 +206,15 @@ object KernelManager {
         }
         val active = activeSlot(context)
         val dir = if (active.bundled) ensureBundled(context) else File(slotsRoot(context), active.id)
-        if (!active.bundled && !File(dir, ".installed").exists()) {
+        if (!active.bundled && !slotIntact(dir, active.version)) {
             Log.w(TAG, "active kernel ${active.id} missing/corrupt; falling back to bundled")
             activeFile(context).delete(); pendingFile(context).delete(); trialFile(context).delete()
             val bundled = ensureBundled(context)
+            bootedFile(context).writeText(bundledSlot(context).id)
             linkTools(context); prune(context)
             return bundled
         }
+        bootedFile(context).writeText(active.id)
         linkTools(context)
         prune(context)
         return dir
@@ -218,11 +236,30 @@ object KernelManager {
         Log.i(TAG, "kernel switch trial: $previous -> $slotId (${slot.version})")
     }
 
-    /** The trial engine reached Ready: keep it. */
+    /** The trial engine reached Ready: keep it — but only if the slot that
+     *  actually booted is the trial slot (never confirm a fake switch). */
     fun confirmSwitch(context: Context) {
-        if (pendingFile(context).exists()) Log.i(TAG, "kernel switch confirmed: ${activeSlotId(context)}")
+        val pending = runCatching { pendingFile(context).readLines() }.getOrNull()
+        if (pending != null && pending.size >= 2) {
+            val trial = pending[0].trim()
+            val booted = runCatching { bootedFile(context).readText().trim() }.getOrNull()
+            if (booted != trial) {
+                Log.w(TAG, "kernel trial $trial did not boot (booted $booted); restoring ${pending[1].trim()}")
+                activeFile(context).writeText(pending[1].trim())
+            } else Log.i(TAG, "kernel switch confirmed: $trial")
+        }
         pendingFile(context).delete(); trialFile(context).delete()
         prune(context)
+    }
+
+    /** Version order for display/up-to-date checks: >0 when [a] is newer than [b]. */
+    fun compareVersions(a: String, b: String): Int {
+        val (ka, kb) = versionKey(a) to versionKey(b)
+        for (i in 0 until maxOf(ka.size, kb.size)) {
+            val cmp = ka.getOrElse(i) { 0 }.compareTo(kb.getOrElse(i) { 0 })
+            if (cmp != 0) return cmp
+        }
+        return 0
     }
 
     /** Point back at the pre-trial kernel (or bundled). Caller restarts the engine. */
@@ -343,7 +380,7 @@ object KernelManager {
             File(unpacked, ".installed").writeText(actualSha)
             writeMeta(unpacked, slot)
             val dest = File(slotsRoot(context), slotId)
-            if (dest.exists() && File(dest, ".installed").exists()) return readMeta(dest) ?: slot
+            if (dest.exists() && File(dest, ".installed").exists()) return readMeta(context, dest) ?: slot
             dest.deleteRecursively()
             check(unpacked.renameTo(dest)) { "could not move kernel slot into place" }
             prune(context)

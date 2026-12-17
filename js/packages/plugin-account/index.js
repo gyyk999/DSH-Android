@@ -141,7 +141,7 @@ export function apply(ctx, config = {}) {
   // model names and never read this catalog, so a new snapshot never showed.
   async function deepseekModels() {
     const llm = ctx.get('llm')
-    if (!llm?.listModels) return { models: [] }
+    if (!llm?.listModels) return { models: [], routes: [{ route: 'llm', count: 0, error: 'llm service unavailable' }] }
     // The badge shape varies by route/build: {text:{zh,en},tone}, {label},
     // a bare string, or nested under client_metadata["deepseek-harness"].
     const localized = (v) => {
@@ -159,12 +159,22 @@ export function apply(ctx, config = {}) {
     // while the official route carries them (and vice versa). Breaking after
     // the first non-empty route was why the phone never showed 1214.
     const byId = new Map()
+    // Per-route status so the phone can say WHY there is no badge
+    // (no credential -> empty list, listing failure -> error) instead of
+    // silently showing nothing.
+    const routes = []
     for (const route of ['deepseek-account', 'deepseek-official']) {
       let listed
       try { listed = await llm.listModels(route) } catch (error) {
         log('warn', `deepseek catalog ${route} failed: ${error?.code ?? error?.message ?? error}`)
+        routes.push({ route, count: 0, error: String(error?.code ?? error?.message ?? error).slice(0, 200) })
         continue
       }
+      routes.push({
+        route,
+        count: (listed ?? []).length,
+        badges: (listed ?? []).map(m => badgeOf(m)?.label).filter(Boolean),
+      })
       for (const m of listed ?? []) {
         if (!m?.id) continue
         const prev = byId.get(m.id)
@@ -178,7 +188,7 @@ export function apply(ctx, config = {}) {
         })
       }
     }
-    return { models: [...byId.values()] }
+    return { models: [...byId.values()], routes }
   }
   async function workbuddyOAuth(action, params) {
     const region = params?.region === 'global' ? 'global' : 'cn'
