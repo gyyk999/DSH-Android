@@ -254,12 +254,7 @@ object KernelManager {
         check(tmp.renameTo(out)) { "could not store kernel backup" }
         dir.listFiles()?.filter { it != out }?.forEach { it.delete() }
         Log.i(TAG, "pre-switch data backup: ${out.name} (${out.length()} bytes)")
-        return out.sortedWith { a, b ->
-            val (ka, kb) = versionKey(a.version) to versionKey(b.version)
-            var cmp = 0
-            for (i in 0 until maxOf(ka.size, kb.size)) { cmp = (kb.getOrElse(i) { 0 }).compareTo(ka.getOrElse(i) { 0 }); if (cmp != 0) break }
-            if (cmp != 0) cmp else b.publishedAt.compareTo(a.publishedAt)
-        }
+        return out
     }
 
     /** Numeric version parts for ordering (0.3.0-rc.3-a… > 0.2.1-rc.5-a…), suffix ignored. */
@@ -293,7 +288,14 @@ object KernelManager {
                 out += KernelRelease(version, tag, zip, sha, manifest, size, r.optString("published_at"))
             }
         }
-        return out
+        // Newest version first, not newest published: an old kernel published
+        // later (the 0.2.1 mainline) must not read as "latest".
+        return out.sortedWith { a, b ->
+            val (ka, kb) = versionKey(a.version) to versionKey(b.version)
+            var cmp = 0
+            for (i in 0 until maxOf(ka.size, kb.size)) { cmp = (kb.getOrElse(i) { 0 }).compareTo(ka.getOrElse(i) { 0 }); if (cmp != 0) break }
+            if (cmp != 0) cmp else b.publishedAt.compareTo(a.publishedAt)
+        }
     }
 
     /**
