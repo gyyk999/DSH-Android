@@ -85,6 +85,11 @@ class SettingsViewModel @Inject constructor(
             engine.control().request(method, params)
         } catch (e: Exception) {
             if (e.message?.contains("unknown DeepSeek Harness SDK runtime method") != true) throw e
+            // The WorkBuddy provider route and its vault credential live in the
+            // third-party plugin, independent of this bridge: model calls keep
+            // working while the settings page errors. Never restart the engine
+            // out from under a running conversation to heal the page.
+            if (sessions.hasEngineRuns()) throw e
             sessions.restartEngine()
             engine.control().request(method, params)
         }
