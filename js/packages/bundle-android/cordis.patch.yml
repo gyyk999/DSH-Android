@@ -70,6 +70,13 @@
 # Mounted on demand by android-extensions instead (see above).
 - id: plugin-manager
   disabled: true
+# New in dsh 0.3: these wait on the pluginManager service above, which stays off.
+- id: tool-plugin-manager
+  disabled: true
+- id: creation-recommendations
+  disabled: true
+- id: plugin-recommendations
+  disabled: true
 # Telemetry export is off on the phone (privacy; no feedback UI wired to it).
 - id: session-telemetry-otel
   disabled: true

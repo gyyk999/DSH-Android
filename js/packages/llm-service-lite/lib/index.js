@@ -1,4 +1,12 @@
-import { CONTEXT_WINDOW_EXCEEDED_CODE, IMAGE_OFFLOAD_REQUIRED_CODE, LlmAdapter, LlmError, ProviderRequestId, ReasoningEffortId, RetryPolicySchema, ToolCallId, assertUsableApiKey, attributionHeaders, isContextWindowExceededError, isQuotaExceededError, offloadedImageText, requiredImageOffload, resolveRetryPolicy, textOnlyImageText } from "@deepseek-ai/dsh-llm";
+import { CONTEXT_WINDOW_EXCEEDED_CODE, IMAGE_OFFLOAD_REQUIRED_CODE, LlmAdapter, LlmError, ProviderRequestId, ReasoningEffortId, RetryPolicySchema, ToolCallId, attributionHeaders, isContextWindowExceededError, isQuotaExceededError, offloadedImageText, requiredImageOffload, resolveRetryPolicy, textOnlyImageText } from "@deepseek-ai/dsh-llm";
+
+// dsh 0.3 removed assertUsableApiKey from @deepseek-ai/dsh-llm; local
+// equivalent for this vendored build: reject empty/whitespace keys.
+function assertUsableApiKey(key, name, ref) {
+	if (typeof key !== "string" || key.length === 0 || /\s/.test(key))
+		throw new LlmError(`llm-service-lite: credential ${ref} for "${name}" is not a usable API key`, "INVALID_CREDENTIAL");
+	return key;
+}
 import { launchEnvironmentOf } from "@deepseek-ai/dsh-launch-environment";
 import { deepEqualJson, isJsonValue } from "@deepseek-ai/dsh-util-values";
 import { MAX_TIMER_DELAY_MS, idleWatchdog, timeoutOf } from "@deepseek-ai/dsh-timeout";

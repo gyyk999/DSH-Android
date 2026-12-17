@@ -27,7 +27,6 @@
 //   account.changed {view}  account.session-expired {}  account.signed-out {}
 //   account.model-sign-in-required {}  account.callback {result}
 import { APP_IDENTITY } from '@deepseek-ai/dsh-llm'
-import { isRunningAccountTask } from '@deepseek-ai/dsh-deepseek-account'
 import { createLoopbackServer } from './loopback.js'
 
 export const name = 'android-account'
@@ -121,7 +120,7 @@ export function apply(ctx, config = {}) {
       return viewOf(await account().cancelSignIn(params.attemptId))
     }],
     ['account/sign-out', async params => viewOf(await account().signOut(clientMetadata(params?.client, locale())))],
-    ['account/tasks/running', () => ({ running: (ctx.get('agents')?.list() ?? []).some(isRunningAccountTask) })],
+    ['account/tasks/running', () => ({ running: ctx.get('deepseekAccount')?.hasRunningAccountTasks?.() ?? false })],
     // WorkBuddy plugin sign-in bridge: the plugin registers its OAuth route on
     // this same loopback webServer, but its settings card is web-only, so the
     // phone has no entry. Proxy start/poll through the SDK channel; the plugin

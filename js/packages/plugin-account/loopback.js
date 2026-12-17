@@ -112,6 +112,8 @@ function adoptCallbackResponse(res, render) {
 export function createLoopbackServer({ locale, scheme, appPackage, onComplete, log }) {
   const exact = new Map()
   const prefixes = new Map()
+  const upgrades = new Map()
+  let fallback
   let server
   let listening
 
@@ -139,6 +141,26 @@ export function createLoopbackServer({ locale, scheme, appPackage, onComplete, l
   }
 
   return {
+    // dsh 0.3 webServer surface: the api-gateway registers its WebSocket mux
+    // upgrade route at boot and fatals if registerUpgrade is missing. The
+    // phone has no Web client or authorize provider, so required-auth
+    // upgrades are refused (503, as upstream without an authorize listener);
+    // anonymous routes dispatch with no peer.
+    protocol: 'http:',
+    host: '127.0.0.1',
+    getOrigin() { return this.origin },
+    registerUpgrade(route) {
+      if (upgrades.has(route.path)) throw new Error(`loopback: duplicate upgrade route "${route.path}"`)
+      upgrades.set(route.path, route)
+      return () => { if (upgrades.get(route.path) === route) upgrades.delete(route.path) }
+    },
+    registerFallback(f) {
+      if (fallback !== undefined) throw new Error('loopback: fallback already registered')
+      fallback = typeof f === 'function' ? { handler: f } : f
+      return () => { fallback = undefined }
+    },
+    async readResource() { return new Response(null, { status: 404 }) },
+    renderIndex(html) { return html },
     register(r) {
       const table = r.kind === 'exact' ? exact : prefixes
       if (table.has(r.path)) throw new Error(`loopback: duplicate ${r.kind} route "${r.path}"`)
@@ -159,6 +181,19 @@ export function createLoopbackServer({ locale, scheme, appPackage, onComplete, l
             if (res.headersSent) res.destroy()
             else res.writeHead(500).end()
           })
+        })
+        server.on('upgrade', (req, socket, head) => {
+          socket.on('error', () => socket.destroy())
+          let pathname
+          try { pathname = new URL(req.url ?? '/', 'http://127.0.0.1').pathname } catch { socket.destroy(); return }
+          const r = upgrades.get(pathname)
+          if (r === undefined) { socket.destroy(); return }
+          const auth = typeof r.auth === 'function' ? r.auth({ headers: req.headers, method: req.method }) : r.auth ?? 'required'
+          if (auth !== 'anonymous') {
+            socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nCache-Control: no-store\r\nContent-Length: 0\r\n\r\n')
+            return
+          }
+          Promise.resolve(r.handler(req, socket, head, undefined)).catch(() => socket.destroy())
         })
         server.once('error', reject)
         server.listen(0, '127.0.0.1', () => {
