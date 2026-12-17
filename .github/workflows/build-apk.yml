@@ -7,6 +7,12 @@ on:
         type: choice
         options: [release, debug]
         default: release
+      publish_engine:
+        description: 'also publish engine.zip to GitHub Releases (内核管理)'
+        type: boolean
+        default: false
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -53,3 +59,21 @@ jobs:
         with:
           name: dsh-${{ inputs.build_type }}-apk
           path: app/build/outputs/apk/${{ inputs.build_type }}/*.apk
+      - name: Publish engine kernel release
+        if: inputs.publish_engine
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd toolchains/out/engine
+          VERSION="$(cat engine-version.txt)"
+          MIN_APP="$(grep -o 'versionCode = [0-9]*' ../../../app/build.gradle.kts | grep -o '[0-9]*')"
+          cp engine.zip "engine-${VERSION}.zip"
+          sha256sum "engine-${VERSION}.zip" > "engine-${VERSION}.zip.sha256"
+          printf '{"version":"%s","minAppVersionCode":%s,"abi":"arm64-v8a","sha256":"%s"}\n' "$VERSION" "$MIN_APP" "$(cut -d' ' -f1 "engine-${VERSION}.zip.sha256")" > "engine-${VERSION}.manifest.json"
+          TAG="engine-${VERSION}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "engine-${VERSION}.zip" "engine-${VERSION}.zip.sha256" "engine-${VERSION}.manifest.json" --clobber
+          else
+            gh release create "$TAG" "engine-${VERSION}.zip" "engine-${VERSION}.zip.sha256" "engine-${VERSION}.manifest.json" --title "Engine kernel ${VERSION}" --notes "DSH engine kernel ${VERSION} for in-app kernel download/switch. SHA-256 in .sha256 asset; compat manifest in .manifest.json." --target "$GITHUB_SHA"
+          fi
