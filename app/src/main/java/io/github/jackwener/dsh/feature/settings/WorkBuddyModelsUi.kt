@@ -159,25 +159,25 @@ fun WorkBuddyModelsCard(
             val badgeColor = wbStr(badge, "color")
             val selected = settings.choice.provider?.id == providerId && settings.choice.model == id
             val isShown = id in shown
-            if (i > 0) Box(Modifier.fillMaxWidth().height(0.5.dp).padding(start = 56.dp).background(c.borderL3))
+            if (i > 0) Box(Modifier.fillMaxWidth().height(0.5.dp).padding(start = 50.dp).background(c.borderL3))
             Row(
                 Modifier.fillMaxWidth().clip(Radius.sm)
                     .clickable { if (manage) { val next = if (isShown) shown - id else shown + id; shownDraft = next; save(shownSet = next) } else vm.setModel(providerId, id) }
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                ModelBrandIcon(id, name)
-                Spacer(Modifier.width(12.dp))
-                Text(name, style = DshType.base16m, color = if (manage && !isShown) c.labelTertiary else c.labelPrimary, maxLines = 1)
+                ModelBrandIcon(id, name, iconSize = 26.dp)
+                Spacer(Modifier.width(10.dp))
+                Text(name, Modifier.weight(1f), style = DshType.s14m.copy(lineHeight = 19.sp), color = if (manage && !isShown) c.labelTertiary else c.labelPrimary, maxLines = 1)
                 if (badgeLabel != null) {
                     Spacer(Modifier.width(8.dp))
                     ModelBadgeChip(badgeLabel, badgeColor)
                 }
                 if (mult != null) {
                     Spacer(Modifier.width(8.dp))
-                    Text(formatMultiplier(mult), style = DshType.s14, color = c.labelTertiary, maxLines = 1)
+                    Text(formatMultiplier(mult), style = DshType.xs13, color = c.labelTertiary, maxLines = 1)
                 }
-                Spacer(Modifier.weight(1f))
+                Spacer(Modifier.width(6.dp))
                 if (manage) DCheckbox(isShown, { val next = if (it) shown + id else shown - id; shownDraft = next; save(shownSet = next) })
                 else {
                     if (selected) DIcon(R.drawable.dsw_check_outline, size = 20.dp, tint = c.success)

@@ -11,7 +11,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -44,7 +43,10 @@ fun ModelBadgeChip(label: String, colorHex: String?) {
 }
 
 /** Official mono brand glyph (LobeHub Icons, MIT), tinted labelPrimary so
- *  dark mode renders white. Unknown vendors fall back to a ring. */
+ *  dark mode renders white. The glyph is sized in layout (never scaled via
+ *  graphicsLayer, which rasterises then upscales = blurry and overflowing
+ *  into the label). Unknown vendors / text-only marks (MiMo) get a letter
+ *  badge. [iconSize] is the fixed layout box; the glyph sits inside it. */
 @Composable
 fun ModelBrandIcon(id: String, name: String, iconSize: androidx.compose.ui.unit.Dp = 28.dp) {
     val c = Dsh.colors
@@ -61,26 +63,32 @@ fun ModelBrandIcon(id: String, name: String, iconSize: androidx.compose.ui.unit.
         "claude" in key -> R.drawable.brand_claude
         "gemini" in key -> R.drawable.brand_gemini
         "step" in key -> R.drawable.brand_stepfun
-        "mimo" in key || "xiaomi" in key -> R.drawable.brand_xiaomimimo
         else -> null
     }
-    // Optical size per brand so glyphs match the preview's visual weight
-    // (wide/short marks like DeepSeek, MiniMax, MiMo shrink in a square box).
-    val scale = when (res) {
-        R.drawable.brand_deepseek -> 1.12f
-        R.drawable.brand_minimax -> 1.08f
-        R.drawable.brand_xiaomimimo -> 1.30f
-        R.drawable.brand_kimi, R.drawable.brand_zhipu -> 1.05f
-        else -> 1f
+    // Glyph fraction of the box per brand, matched by visual weight:
+    // full-bleed marks (Hunyuan, StepFun) a touch smaller, wide/short
+    // marks (DeepSeek) larger so they don't look lost. Always <= box.
+    val frac = when (res) {
+        R.drawable.brand_deepseek -> 0.96f
+        R.drawable.brand_minimax, R.drawable.brand_kimi -> 0.88f
+        R.drawable.brand_hunyuan, R.drawable.brand_stepfun -> 0.86f
+        else -> 0.90f
     }
     Box(Modifier.size(iconSize), contentAlignment = Alignment.Center) {
-        if (res == R.drawable.brand_hunyuan) androidx.compose.foundation.Image(
-            androidx.compose.ui.res.painterResource(res), null, Modifier.size(iconSize * 0.857f))
-        else if (res != null) DIcon(res, Modifier.graphicsLayer(scaleX = scale, scaleY = scale), size = iconSize * 0.857f, tint = c.labelPrimary)
-        else Canvas(Modifier.size(iconSize * 0.857f)) {
-            drawCircle(c.labelPrimary, radius = size.width * 0.30f,
-                center = Offset(size.width / 2, size.height / 2),
-                style = Stroke(width = size.width * 0.12f))
+        when {
+            res == R.drawable.brand_hunyuan -> androidx.compose.foundation.Image(
+                androidx.compose.ui.res.painterResource(res), null, Modifier.size(iconSize * frac))
+            res != null -> DIcon(res, size = iconSize * frac, tint = c.labelPrimary)
+            else -> {
+                val letter = name.trim().firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "?"
+                Box(
+                    Modifier.size(iconSize * 0.86f).clip(RoundedCornerShape(iconSize * 0.28f))
+                        .background(c.labelPrimary.copy(alpha = 0.08f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(letter, style = DshType.xs13m, color = c.labelPrimary, maxLines = 1)
+                }
+            }
         }
     }
 }

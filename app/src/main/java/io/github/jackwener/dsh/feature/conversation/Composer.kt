@@ -12,6 +12,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -44,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -54,7 +56,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -63,7 +67,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
 import io.github.jackwener.dsh.R
 import io.github.jackwener.dsh.core.data.Effort
 import io.github.jackwener.dsh.core.provider.DEEPSEEK_MODELS
@@ -378,11 +389,11 @@ fun Composer(
                     }
                     Chevron(Modifier.padding(start = 2.dp), size = 12.dp)
                 }
-                DMenu(modelOpen, { modelOpen = false }) {
+                ModelMenuPopup(modelOpen, { modelOpen = false }) {
                     val listed = providers.filter { it.enabled && it.models.isNotEmpty() }
                     // A long list (many third-party models) gets a search field: model id, display name or provider.
                     val searchable = ModelSearch.shown(Models.size + listed.sumOf { it.models.size })
-                    if (searchable) DInput(modelQuery, { modelQuery = it }, Modifier.padding(horizontal = 8.dp, vertical = 4.dp).width(232.dp),
+                    if (searchable) DInput(modelQuery, { modelQuery = it }, Modifier.padding(horizontal = 8.dp, vertical = 4.dp).fillMaxWidth(),
                         placeholder = stringResource(R.string.search_models), minHeight = 34.dp)
                     val q = if (searchable) modelQuery else ""
                     val deepseek = Models.filter { (id, label) -> ModelSearch.matches(q, id, label, "DeepSeek") }
@@ -419,7 +430,7 @@ fun Composer(
                         }
                     }
                     // #53: the chip is this conversation's; the default lives in 设置 → 模型服务.
-                    Text(stringResource(if (modelChangePending) R.string.model_applies_next else R.string.model_this_session), Modifier.padding(8.dp).widthIn(max = 240.dp),
+                    Text(stringResource(if (modelChangePending) R.string.model_applies_next else R.string.model_this_session), Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                         style = DshType.xxs12, color = c.labelCaption)
                 }
             }
@@ -688,24 +699,65 @@ private fun ModelMenuRow(
     onClick: () -> Unit,
 ) {
     val c = Dsh.colors
-    // Aligned to the approved preview: compact 36dp rows, 18dp glyph,
-    // 14sp regular name, badge + multiplier directly after the name
-    // (left-aligned, not pushed to the right edge), hairline divider.
-    Column(Modifier.widthIn(min = 252.dp, max = 292.dp)) {
+    // Name takes all leftover width (badge/multiplier/check are fixed), so
+    // model names never truncate; the popup is ~86% of screen width.
+    Column(Modifier.fillMaxWidth()) {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 36.dp)
-                .pressable(onClick, Radius.md).padding(horizontal = 10.dp, vertical = 4.dp),
+            Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                .pressable(onClick, Radius.md).padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            ModelBrandIcon(id, name, iconSize = 21.dp)
-            Text(name, Modifier.weight(1f, fill = false), style = DshType.s14.copy(lineHeight = 18.sp), color = c.labelPrimary,
+            ModelBrandIcon(id, name, iconSize = 24.dp)
+            Text(name, Modifier.weight(1f), style = DshType.s14m.copy(lineHeight = 19.sp), color = c.labelPrimary,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (badgeLabel != null) ModelBadgeChip(badgeLabel, badgeColor)
-            if (multiplier != null) Text(formatMultiplier(multiplier), style = DshType.xs13.copy(lineHeight = 18.sp), color = c.labelTertiary, maxLines = 1)
-            Spacer(Modifier.weight(1f))
-            if (selected) DIcon(R.drawable.dsw_check_outline, size = 15.dp, tint = c.success)
+            if (multiplier != null) Text(formatMultiplier(multiplier), style = DshType.xs13.copy(lineHeight = 19.sp), color = c.labelTertiary, maxLines = 1)
+            Box(Modifier.width(18.dp), contentAlignment = Alignment.Center) {
+                if (selected) DIcon(R.drawable.dsw_check_outline, size = 16.dp, tint = c.success)
+            }
         }
-        if (divider) Box(Modifier.padding(start = 39.dp, end = 10.dp).fillMaxWidth().height(Hairline).background(c.borderL2))
+        if (divider) Box(Modifier.padding(start = 44.dp, end = 12.dp).fillMaxWidth().height(Hairline).background(c.borderL2))
+    }
+}
+
+/**
+ * Wide model picker popup. Material DropdownMenu caps content at 280dp,
+ * which squeezed model names into ellipsis; this popup is ~86% of the
+ * screen (max 356dp), anchored above the model chip, right-aligned and
+ * clamped to a 12dp screen margin, scrollable when the list is long.
+ */
+@Composable
+private fun ModelMenuPopup(expanded: Boolean, onDismiss: () -> Unit, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+    if (!expanded) return
+    val c = Dsh.colors
+    val config = LocalConfiguration.current
+    val density = LocalDensity.current
+    val widthDp = minOf(356, (config.screenWidthDp * 0.86f).toInt()).dp
+    val maxHeightDp = (config.screenHeightDp * 0.72f).toInt().dp
+    val marginPx = with(density) { 12.dp.roundToPx() }
+    val gapPx = with(density) { 8.dp.roundToPx() }
+    val provider = remember(marginPx, gapPx) {
+        object : PopupPositionProvider {
+            override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize): IntOffset {
+                val x = (anchorBounds.right - popupContentSize.width)
+                    .coerceIn(marginPx, maxOf(marginPx, windowSize.width - popupContentSize.width - marginPx))
+                val y = (anchorBounds.top - popupContentSize.height - gapPx).coerceAtLeast(marginPx)
+                return IntOffset(x, y)
+            }
+        }
+    }
+    Popup(popupPositionProvider = provider, onDismissRequest = onDismiss,
+        properties = PopupProperties(focusable = true)) {
+        Column(
+            Modifier.width(widthDp).heightIn(max = maxHeightDp)
+                .shadow(12.dp, Radius.xl)
+                .clip(Radius.xl)
+                .background(if (c.isDark) Color(0xFF303136) else Color(0xFFF8F9FA))
+                .border(Hairline, c.borderL2, Radius.xl)
+                .verticalScroll(rememberScrollState())
+                .padding(vertical = 6.dp),
+            content = content,
+        )
     }
 }
