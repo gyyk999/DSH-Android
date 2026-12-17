@@ -744,11 +744,11 @@ private fun ModelMenuPopup(expanded: Boolean, onDismiss: () -> Unit, content: @C
     val provider = remember(marginPx, gapPx) {
         object : PopupPositionProvider {
             override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize): IntOffset {
-                // Centered on screen (was anchored above the chip, which
-                // pushed tall menus against the top edge, off-center).
-                val x = ((windowSize.width - popupContentSize.width) / 2)
+                // Right-aligned to the model chip, directly above the composer —
+                // not floating mid-screen over the conversation.
+                val x = (anchorBounds.right - popupContentSize.width)
                     .coerceIn(marginPx, maxOf(marginPx, windowSize.width - popupContentSize.width - marginPx))
-                val y = ((windowSize.height - popupContentSize.height) / 2).coerceAtLeast(marginPx)
+                val y = (anchorBounds.top - popupContentSize.height - gapPx).coerceAtLeast(marginPx)
                 return IntOffset(x, y)
             }
         }
