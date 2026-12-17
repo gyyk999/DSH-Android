@@ -19,9 +19,7 @@ import java.security.cert.X509Certificate
  * variables below. Bundle keys are plain setenv calls and overwrite each other, so anything that
  * must *combine* (NODE_OPTIONS) is merged here, never set twice.
  *  - NODE_EXTRA_CA_CERTS: the Android trust store exported as PEM ([CaBundle]).
- *  - NODE_COMPILE_CACHE: V8 code cache for every loaded module (Node ≥ 22.1), in cacheDir so the
- *    system may reclaim it; Node keys entries by file content and Node version, so engine updates
- *    simply miss and repopulate.
+ *  - NODE_COMPILE_CACHE: deliberately NOT set (see apply()).
  *  - NODE_OPTIONS: app options + [RUNTIME_NODE_OPTIONS], de-duplicated by flag name.
  *  - HTTP(S)_PROXY / NO_PROXY: Android's proxy for the default network ([EngineProxy]), read once
  *    per engine start; with one, argv also gets `--use-env-proxy`.
@@ -31,7 +29,7 @@ object EngineRuntimeEnv {
     private const val TAG = "EngineRuntimeEnv"
 
     /** argv flags before the entry script. --expose-internals replaces the require-builtin native addon (js patch 02). */
-    val NODE_ARGV = listOf("--expose-internals")
+    val NODE_ARGV = listOf("--expose-internals", "--report-on-fatalerror")
 
     /** Preload that restores env-driven Node behaviour Android's AT_SECURE disables (see the file's header). */
     const val PRELOAD = "node_modules/@dsh-android/bundle-android/android-env.cjs"
@@ -68,7 +66,12 @@ object EngineRuntimeEnv {
         val vars = LinkedHashMap<String, String>()
         env.keySet().forEach { vars[it] = env.getString(it) ?: "" }
         CaBundle.export(context)?.let { vars["NODE_EXTRA_CA_CERTS"] = it.path }
-        vars["NODE_COMPILE_CACHE"] = File(context.cacheDir, "node-compile-cache").apply { mkdirs() }.path
+        // No NODE_COMPILE_CACHE: the cache dir was shared across engine versions/slots, and the
+        // 0.3 engine segfaulted (signal 11) at boot on device with it enabled while the same tree
+        // booted on host. V8 cached-data is the one native input that survives an engine switch
+        // untouched; drop it (and purge the legacy dir) until a version-scoped cache is proven.
+        runCatching { Os.unsetenv("NODE_COMPILE_CACHE") }
+        runCatching { File(context.cacheDir, "node-compile-cache").deleteRecursively() }
         mergeNodeOptions(vars["NODE_OPTIONS"], RUNTIME_NODE_OPTIONS).takeIf { it.isNotEmpty() }?.let { vars["NODE_OPTIONS"] = it }
         val proxy = systemProxy(context)?.also { Log.i(TAG, "engine proxy ${it.host}:${it.port}, ${it.exclusions.size} exclusions") }
         val proxyEnv = EngineProxy.env(proxy)
