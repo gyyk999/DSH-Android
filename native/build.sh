@@ -28,8 +28,8 @@ HOST_CC="${HOST_CC:-clang}"
 HOST_CXX="${HOST_CXX:-clang++}"
 TRIPLE="aarch64-linux-android"
 
-NODE_VERSION=24.22.1
-NODE_SHA256=4f5379796280cdaeb0c2f358fd04b6a16cc4fb7dfa83b5a8c91a9d963b435231
+NODE_VERSION=24.24.0
+NODE_SHA256=8ee4652b61182ed3770d20d2d2e3ac9cdab571328ebd3f0289359ae2392fbbdd
 # Addon versions match the dsh install (node_modules of @deepseek-ai/dsh).
 NODE_PTY_VERSION=1.2.0-beta.15
 NAA_PTY_VERSION=7.1.1                 # node-addon-api used by node-pty

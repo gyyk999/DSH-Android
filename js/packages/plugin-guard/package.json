@@ -14,8 +14,15 @@
     "./session-model": "./session-model.js",
     "./package.json": "./package.json"
   },
-  "files": ["index.js", "hardline.js", "experience.js", "continuation.js", "session-model.js", "package.json"],
+  "files": [
+    "index.js",
+    "hardline.js",
+    "experience.js",
+    "continuation.js",
+    "session-model.js",
+    "package.json"
+  ],
   "engines": {
-    "dsh": "0.2.1-rc.5"
+    "dsh": "0.3.0-rc.3"
   }
 }

@@ -96,7 +96,7 @@ let defaultRecord
 let defaultMessage
 /** Appends an ignorable plugin record (dsh-session's appendPluginRecord, like plugin-mode). */
 async function appendRecord(session, type, data) {
-  defaultRecord ??= import('@deepseek-ai/dsh-session').then(m => m.appendPluginRecord).catch(() => null)
+  defaultRecord ??= import('@deepseek-ai/dsh-session-store').then(m => m.appendPluginRecord).catch(() => null)
   const append = await defaultRecord
   if (typeof append === 'function') append(session, type, data)
 }
