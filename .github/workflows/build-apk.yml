@@ -66,7 +66,7 @@ jobs:
             exit 0
           fi
           echo "No prebuilt for $(native/prebuilt.sh key); building libnode from source"
-          sudo apt-get update -qq
+          sudo apt-get update -qq || true
           sudo apt-get install -y -qq clang lld llvm ninja-build ccache
           # librg.so is carried over from the previous upstream prebuilt tarball
           mkdir -p "$JNI_DIR/arm64-v8a" "$WORK/tmp"
