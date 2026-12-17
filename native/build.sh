@@ -50,6 +50,14 @@ NDK_LLVM="$NDK/toolchains/llvm/prebuilt/linux-x86_64"
 SYSROOT="$NDK_LLVM/sysroot"
 
 log() { printf '\n==> %s\n' "$*"; }
+# Strip only real ELF files; never *.TOC (linker table-of-contents, not an object).
+strip_elf() {
+  local f
+  for f in "$@"; do
+    case "$f" in *.TOC) echo "strip: skip non-ELF $f"; continue;; esac
+    if file "$f" | grep -q ELF; then llvm-strip --strip-unneeded "$f"; else echo "strip: skip non-ELF $f"; fi
+  done
+}
 
 # ---------------------------------------------------------------------------
 # toolchain: wrappers around host clang targeting Android with the NDK sysroot.
@@ -134,7 +142,7 @@ stage_node() {
   local so; so="$(find out/Release -maxdepth 2 -name 'libnode.so' -type f | head -1)"
   [ -n "$so" ] || { echo "libnode.so not produced" >&2; exit 1; }
   mkdir -p "$OUT/../symbols" && cp "$so" "$OUT/../symbols/libnode.so"
-  llvm-strip --strip-unneeded -o "$OUT/libnode.so" "$so"
+  cp "$so" "$OUT/libnode.so" && strip_elf "$OUT/libnode.so"
   cp "$SYSROOT/usr/lib/$TRIPLE/libc++_shared.so" "$OUT/libc++_shared.so"
   ls -l "$OUT/libnode.so"
 }
@@ -160,7 +168,7 @@ stage_engine() {
     "$HERE/engine-jni/dshengine.cc" \
     "${LDFLAGS_SO[@]}" -llog \
     -o "$OUT/libdshengine.so"
-  llvm-strip --strip-unneeded "$OUT/libdshengine.so"
+  strip_elf "$OUT/libdshengine.so"
 }
 
 # ---------------------------------------------------------------------------
@@ -176,7 +184,7 @@ stage_launcher() {
     -Wl,--no-undefined -Wl,-z,max-page-size=16384 -Wl,--build-id=sha1 -Wl,-rpath,'$ORIGIN' \
     -L"$OUT" -lnode \
     -o "$OUT/libdshnode.so"
-  llvm-strip --strip-unneeded "$OUT/libdshnode.so"
+  strip_elf "$OUT/libdshnode.so"
 }
 
 # ---------------------------------------------------------------------------
@@ -238,7 +246,7 @@ stage_addons() {
 }
 JSON
 
-  find "$NM" -name '*.node' -exec llvm-strip --strip-unneeded {} \;
+  find "$NM" \( -name '*.node' -o -name '*.so' \) ! -name '*.TOC' -print0 | while IFS= read -r -d '' f; do strip_elf "$f"; done
 }
 
 # ---------------------------------------------------------------------------
@@ -250,21 +258,21 @@ stage_check() {
   local allowed='^(libnode\.so|libc\+\+_shared\.so|libc\.so|libm\.so|libdl\.so|liblog\.so|libandroid\.so|libz\.so)$'
   while IFS= read -r f; do
     echo "--- ${f#$OUT/}  ($(stat -c %s "$f") bytes)"
-    llvm-readelf -h "$f" | grep -q 'Machine:.*AArch64' || { echo "  NOT AArch64"; bad=1; }
+    if llvm-readelf -h "$f" | grep -q 'Machine:.*AArch64'; then echo "  PASS AArch64"; else echo "  FAIL AArch64: ${f#$OUT/}"; bad=1; fi
     if [ "$(basename "$f")" = libdshnode.so ]; then
       # The launcher is an executable: PIE, bionic's linker, RUNPATH $ORIGIN, main().
       llvm-readelf -l "$f" | grep -q '/system/bin/linker64' || { echo "  launcher has no /system/bin/linker64 interpreter"; bad=1; }
       llvm-readelf -d "$f" | grep -q 'RUNPATH.*\[\$ORIGIN\]' || { echo "  launcher lacks RUNPATH \$ORIGIN"; bad=1; }
       llvm-readelf -h "$f" | grep -q 'Type:.*DYN' || { echo "  launcher is not PIE"; bad=1; }
       llvm-nm -D --undefined-only "$f" | grep -q ' _ZN4node5StartEiPPc$' || { echo "  launcher does not call node::Start"; bad=1; }
-    elif llvm-readelf -l "$f" | grep -q 'INTERP'; then echo "  has PT_INTERP"; bad=1; fi
+    elif llvm-readelf -l "$f" | grep -q 'INTERP'; then echo "  FAIL PT_INTERP: ${f#$OUT/} has PT_INTERP"; bad=1; else echo "  PASS PT_INTERP (none)"; fi
     for n in $(llvm-readelf -d "$f" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p'); do
       echo "  NEEDED $n"
-      [[ "$n" =~ $allowed ]] || { echo "  ^^ unexpected"; bad=1; }
+      if [[ "$n" =~ $allowed ]]; then echo "  PASS DT_NEEDED $n"; else echo "  FAIL DT_NEEDED $n not in whitelist"; bad=1; fi
     done
-    llvm-readelf -n "$f" | grep -q 'NT_ANDROID_TYPE_IDENT' || { echo "  missing Android ident note"; bad=1; }
-    llvm-readelf -l "$f" | awk '$1=="LOAD"{print $NF}' | sort -u | grep -qv 0x4000 && { echo "  LOAD align != 16K"; bad=1; }
-  done < <(find "$OUT" \( -name '*.so' -o -name '*.node' \) -not -name 'libc++_shared.so' | sort)
+    if llvm-readelf -n "$f" | grep -q 'NT_ANDROID_TYPE_IDENT'; then echo "  PASS NT_ANDROID_TYPE_IDENT"; else echo "  FAIL NT_ANDROID_TYPE_IDENT missing: ${f#$OUT/}"; bad=1; fi
+    if llvm-readelf -l "$f" | awk '$1=="LOAD"{print $NF}' | sort -u | grep -qv 0x4000; then echo "  FAIL 16KB-align (Align 0x4000): ${f#$OUT/} LOAD align=$(llvm-readelf -l "$f" | awk '$1=="LOAD"{print $NF}' | sort -u | tr '\n' ' ')"; bad=1; else echo "  PASS 16KB-align (Align 0x4000)"; fi
+  done < <(find "$OUT" \( -name '*.so' -o -name '*.node' \) ! -name '*.TOC' -not -name 'libc++_shared.so' | sort)
   local sym syms
   syms="$(llvm-nm -D --defined-only "$OUT/libnode.so")"   # not piped into grep -q (SIGPIPE + pipefail)
   for sym in _ZN4node5StartEiPPc _ZNK4node14PrincipalRealm22builtin_module_requireEv napi_create_function; do

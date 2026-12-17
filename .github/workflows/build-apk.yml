@@ -32,11 +32,19 @@ jobs:
         run: |
           yes | sdkmanager --licenses > /dev/null || true
           sdkmanager "platforms;android-37" "build-tools;37.0.0" "ndk;29.0.14206865" || sdkmanager --list | grep -E 'platforms;android-3[567]|ndk;29' | head -20
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         with:
           path: ~/.cache/ccache
-          key: ccache-node-${{ hashFiles('native/build.sh', 'native/patches/**') }}
-          restore-keys: ccache-node-
+          key: ccache-node24.24.0-ndk29-${{ hashFiles('native/build.sh', 'native/patches/**') }}
+          restore-keys: ccache-node24.24.0-ndk29-
+      - uses: actions/cache/restore@v4
+        id: native-out-restore
+        with:
+          path: |
+            toolchains/out/arm64-v8a
+            toolchains/out/node-headers
+            toolchains/out/symbols
+          key: native-out-node24.24.0-ndk29-${{ hashFiles('native/build.sh', 'native/patches/**', 'native/engine-jni/**', 'native/dshnode/**') }}
       - name: Fetch or build native libs (libnode)
         env:
           JNI_DIR: ${{ github.workspace }}/toolchains/out/jniLibs
@@ -44,7 +52,19 @@ jobs:
         run: |
           set -euo pipefail
           export WORK="${{ github.workspace }}/toolchains"
+          export CCACHE_DIR="$HOME/.cache/ccache"
           if native/prebuilt.sh fetch; then exit 0; fi
+          if [ -f "$WORK/out/arm64-v8a/libnode.so" ]; then
+            echo "Restored native-out cache; skipping libnode compile"
+            mkdir -p "$JNI_DIR/arm64-v8a" "$WORK/tmp"
+            OLD_TAG="$(gh api "repos/jackwener/DSH-Android/releases?per_page=50" --jq '[.[]|select(.tag_name|startswith("native-node"))][0].tag_name')"
+            gh release download "$OLD_TAG" --repo jackwener/DSH-Android --pattern "$OLD_TAG.tar.gz" --dir "$WORK/tmp"
+            tar -C "$WORK/tmp" -xzf "$WORK/tmp/$OLD_TAG.tar.gz" arm64-v8a/librg.so
+            cp "$WORK/tmp/arm64-v8a/librg.so" "$JNI_DIR/arm64-v8a/librg.so"
+            native/prebuilt.sh publish || true
+            native/prebuilt.sh fetch
+            exit 0
+          fi
           echo "No prebuilt for $(native/prebuilt.sh key); building libnode from source"
           sudo apt-get update -qq
           sudo apt-get install -y -qq clang lld llvm ninja-build ccache
@@ -55,9 +75,31 @@ jobs:
           tar -C "$WORK/tmp" -xzf "$WORK/tmp/$OLD_TAG.tar.gz" arm64-v8a/librg.so
           cp "$WORK/tmp/arm64-v8a/librg.so" "$JNI_DIR/arm64-v8a/librg.so"
           export NDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/ndk/29.0.14206865"
-          native/build.sh
+          native/build.sh 2>&1 | tee native-build.log
           native/prebuilt.sh publish
           native/prebuilt.sh fetch
+      - uses: actions/cache/save@v4
+        if: always()
+        continue-on-error: true
+        with:
+          path: |
+            toolchains/out/arm64-v8a
+            toolchains/out/node-headers
+            toolchains/out/symbols
+          key: native-out-node24.24.0-ndk29-${{ hashFiles('native/build.sh', 'native/patches/**', 'native/engine-jni/**', 'native/dshnode/**') }}
+      - uses: actions/cache/save@v4
+        if: always()
+        continue-on-error: true
+        with:
+          path: ~/.cache/ccache
+          key: ccache-node24.24.0-ndk29-${{ hashFiles('native/build.sh', 'native/patches/**') }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-diagnostics
+          path: native-build.log
+          if-no-files-found: ignore
+          retention-days: 7
       # A SyntaxError in a plugin package silently unregisters its whole SDK
       # surface at runtime (WorkBuddy login, 2026-12-17); fail the build instead.
       - name: Check plugin JS syntax + account registration

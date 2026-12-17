@@ -61,7 +61,7 @@ fetch() {
   (cd "$dl" && sha256sum -c --quiet SHA256SUMS)
   mkdir -p "$JNI_DIR/$ABI"
   rm -f "$JNI_DIR/$ABI"/*.so
-  cp "$dl/$ABI"/*.so "$JNI_DIR/$ABI/"
+  for f in "$dl/$ABI"/*.so; do case "$f" in *.TOC) continue;; esac; cp "$f" "$JNI_DIR/$ABI/"; done
   echo "$tag → $JNI_DIR/$ABI"
 }
 
