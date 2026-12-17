@@ -76,24 +76,25 @@ fun ModelBrandIcon(id: String, name: String, iconSize: androidx.compose.ui.unit.
     }
     // Hi-res PNG glyphs (288px, rendered from the same official SVGs as
     // the approved preview) fill the box like the preview; no shrink.
-    Box(Modifier.size(iconSize), contentAlignment = Alignment.Center) {
+    val glyph = minOf(iconSize, 19.dp)
+    Box(Modifier.size(glyph), contentAlignment = Alignment.Center) {
         when {
             // Official whale is wider than tall (57.4x42); keep its aspect.
             res == R.drawable.brand_deepseek -> androidx.compose.foundation.Image(
                 androidx.compose.ui.res.painterResource(res), null,
-                Modifier.width(iconSize).height(iconSize * 0.73f),
+                Modifier.width(glyph * 1.25f).height(glyph * 0.91f),
                 colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(c.labelPrimary))
             // Grayscale / two-tone marks: no tint (tint would flatten them).
             // Space-Bunny badge inverts in dark mode so it stays visible.
             res == R.drawable.brand_hunyuan -> androidx.compose.foundation.Image(
-                androidx.compose.ui.res.painterResource(res), null, Modifier.size(iconSize))
-            res == R.drawable.brand_spacebunny -> androidx.compose.foundation.Image(
-                androidx.compose.ui.res.painterResource(res), null, Modifier.size(iconSize),
+                androidx.compose.ui.res.painterResource(res), null, Modifier.size(glyph))
+            res == R.drawable.brand_spacebunny || res == R.drawable.brand_kimi -> androidx.compose.foundation.Image(
+                androidx.compose.ui.res.painterResource(res), null, Modifier.size(glyph),
                 colorFilter = if (c.isDark) androidx.compose.ui.graphics.ColorFilter.colorMatrix(
                     androidx.compose.ui.graphics.ColorMatrix(floatArrayOf(
                         -1f,0f,0f,0f,255f, 0f,-1f,0f,0f,255f, 0f,0f,-1f,0f,255f, 0f,0f,0f,1f,0f))) else null)
             res != null -> androidx.compose.foundation.Image(
-                androidx.compose.ui.res.painterResource(res), null, Modifier.size(iconSize),
+                androidx.compose.ui.res.painterResource(res), null, Modifier.size(glyph),
                 colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(c.labelPrimary))
             else -> {
                 val letter = name.trim().firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "?"
