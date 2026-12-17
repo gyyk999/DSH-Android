@@ -388,16 +388,16 @@ fun Composer(
                     val deepseek = Models.filter { (id, label) -> ModelSearch.matches(q, id, label, "DeepSeek") }
                     val shown = listed.map { p -> p to p.models.filter { m -> ModelSearch.matches(q, m, p.displayName(m), p.name) } }.filter { it.second.isNotEmpty() }
                     if (deepseek.isNotEmpty()) MenuSectionTitle("DeepSeek")
-                    deepseek.forEach { (id, label) ->
-                        ModelMenuRow(id, label, null, null, null, model.isDeepSeek && id == model.model) { modelOpen = false; onModel("", id) }
+                    deepseek.forEachIndexed { i, (id, label) ->
+                        ModelMenuRow(id, label, null, null, null, model.isDeepSeek && id == model.model, divider = i < deepseek.lastIndex) { modelOpen = false; onModel("", id) }
                     }
                     shown.forEachIndexed { i, (p, models) ->
                         if (deepseek.isNotEmpty() || i > 0) MenuDivider()
                         MenuSectionTitle(p.name)
-                        models.forEach { m ->
+                        models.forEachIndexed { j, m ->
                             val meta = p.modelMeta[m]
                             ModelMenuRow(m, p.displayName(m), meta?.badgeLabel, meta?.badgeColor, meta?.multiplier,
-                                model.provider?.id == p.id && model.model == m) { modelOpen = false; onModel(p.id, m) }
+                                model.provider?.id == p.id && model.model == m, divider = j < models.lastIndex) { modelOpen = false; onModel(p.id, m) }
                         }
                     }
                     if (deepseek.isEmpty() && shown.isEmpty()) MenuItem(stringResource(R.string.search_models_none), {}, enabled = false)
@@ -684,24 +684,28 @@ private fun ModelMenuRow(
     badgeColor: String?,
     multiplier: Double?,
     selected: Boolean,
+    divider: Boolean = false,
     onClick: () -> Unit,
 ) {
     val c = Dsh.colors
-    // Width: the stock menu is content-sized (DMenu min 200dp, 13sp rows);
-    // 248-308dp keeps names whole with badge+multiplier without the old
-    // 340dp sprawl. Name takes remaining space (no competing spacer), and
-    // may wrap to a second line instead of truncating.
-    Row(
-        Modifier.widthIn(min = 248.dp, max = 308.dp).heightIn(min = 44.dp)
-            .pressable(onClick, Radius.md).padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        ModelBrandIcon(id, name, iconSize = 22.dp)
-        Text(name, Modifier.weight(1f), style = DshType.s14m, color = c.labelPrimary,
-            maxLines = 2, overflow = TextOverflow.Ellipsis)
-        if (badgeLabel != null) ModelBadgeChip(badgeLabel, badgeColor)
-        if (multiplier != null) Text(formatMultiplier(multiplier), style = DshType.xs13, color = c.labelTertiary, maxLines = 1)
-        if (selected) DIcon(R.drawable.dsw_check_outline, size = 16.dp, tint = c.success)
+    // Aligned to the approved preview: compact 36dp rows, 18dp glyph,
+    // 14sp regular name, badge + multiplier directly after the name
+    // (left-aligned, not pushed to the right edge), hairline divider.
+    Column(Modifier.widthIn(min = 252.dp, max = 292.dp)) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 36.dp)
+                .pressable(onClick, Radius.md).padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            ModelBrandIcon(id, name, iconSize = 21.dp)
+            Text(name, Modifier.weight(1f, fill = false), style = DshType.s14.copy(lineHeight = 18.sp), color = c.labelPrimary,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (badgeLabel != null) ModelBadgeChip(badgeLabel, badgeColor)
+            if (multiplier != null) Text(formatMultiplier(multiplier), style = DshType.xs13.copy(lineHeight = 18.sp), color = c.labelTertiary, maxLines = 1)
+            Spacer(Modifier.weight(1f))
+            if (selected) DIcon(R.drawable.dsw_check_outline, size = 15.dp, tint = c.success)
+        }
+        if (divider) Box(Modifier.padding(start = 39.dp, end = 10.dp).fillMaxWidth().height(Hairline).background(c.borderL2))
     }
 }
