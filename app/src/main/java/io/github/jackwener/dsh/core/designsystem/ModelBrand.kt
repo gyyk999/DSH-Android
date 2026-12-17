@@ -64,7 +64,9 @@ fun ModelBrandIcon(id: String, name: String, iconSize: androidx.compose.ui.unit.
         else -> null
     }
     Box(Modifier.size(iconSize), contentAlignment = Alignment.Center) {
-        if (res != null) DIcon(res, size = iconSize * 0.857f, tint = c.labelPrimary)
+        if (res == R.drawable.brand_hunyuan) androidx.compose.foundation.Image(
+            androidx.compose.ui.res.painterResource(res), null, Modifier.size(iconSize * 0.857f))
+        else if (res != null) DIcon(res, size = iconSize * 0.857f, tint = c.labelPrimary)
         else Canvas(Modifier.size(iconSize * 0.857f)) {
             drawCircle(c.labelPrimary, radius = size.width * 0.30f,
                 center = Offset(size.width / 2, size.height / 2),
