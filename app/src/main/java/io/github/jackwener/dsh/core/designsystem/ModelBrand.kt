@@ -43,12 +43,12 @@ fun ModelBadgeChip(label: String, colorHex: String?) {
 
 /** Brand glyph drawn locally per model vendor (no external assets). */
 @Composable
-fun ModelBrandIcon(id: String, name: String, size: androidx.compose.ui.unit.Dp = 28.dp) {
+fun ModelBrandIcon(id: String, name: String, iconSize: androidx.compose.ui.unit.Dp = 28.dp) {
     val c = Dsh.colors
     val key = (id + " " + name).lowercase()
     val fg = c.labelPrimary
-    Box(Modifier.size(size), contentAlignment = Alignment.Center) {
-        Canvas(Modifier.size(size * 0.857f)) {
+    Box(Modifier.size(iconSize), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.size(iconSize * 0.857f)) {
             val w = size.width; val h = size.height
             when {
                 "deepseek" in key -> { // whale-ish swoosh

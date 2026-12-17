@@ -693,7 +693,7 @@ private fun ModelMenuRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        ModelBrandIcon(id, name, size = 26.dp)
+        ModelBrandIcon(id, name, iconSize = 26.dp)
         Text(name, Modifier.weight(1f, fill = false), style = DshType.base16m, color = c.labelPrimary,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (badgeLabel != null) ModelBadgeChip(badgeLabel, badgeColor)
