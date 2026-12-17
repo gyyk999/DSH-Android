@@ -514,8 +514,8 @@ fun ContextRing(tokens: Long, window: Long, source: io.github.jackwener.dsh.core
             Spacer(Modifier.width(4.dp))
             Text("$pct%", style = DshType.xs13, color = c.labelTertiary)
         }
-        DMenu(open, { open = false }) {
-            Column(Modifier.width(240.dp).padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        DMenu(open, { open = false }, centered = true, alignEnd = true) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(stringResource(R.string.context_used), style = DshType.xs13, color = c.labelSecondary)
                     Text(" $pct%", style = DshType.xs13.copy(fontWeight = FontWeight(600)), color = c.labelPrimary)

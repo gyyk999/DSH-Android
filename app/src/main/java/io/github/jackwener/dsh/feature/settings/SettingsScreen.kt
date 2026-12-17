@@ -710,7 +710,20 @@ private fun WorkBuddySection(vm: SettingsViewModel) {
                 // (offModelIds is unrelated: models offering an "off" thinking tier.)
                 val enabled = (answer["enabledModelIds"] as? kotlinx.serialization.json.JsonArray)
                     ?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }?.toSet() ?: emptySet()
-                vm.syncWorkBuddyProvider(region, if (str(answer, "status") == "signed-in") models.filter { enabled.isEmpty() || it in enabled } else emptyList(), meta)
+                // Catalog limits ride along too: without them the context ring fell back to the
+                // 128K third-party default (Hy4 flash showed 131.1K instead of its ~1M budget).
+                // The user's context budget wins, then the catalog window, then native.
+                val budgets = obj(answer["contextBudgets"])
+                val limits = arr(answer, "models").mapNotNull { m ->
+                    val id = str(m, "id") ?: return@mapNotNull null
+                    val ctx = num(budgets, id) ?: num(m, "contextWindow") ?: num(m, "nativeContextWindow")
+                    id to io.github.jackwener.dsh.core.provider.ModelLimits(
+                        detectedContextWindow = ctx?.toLong()?.takeIf { it > 0 },
+                        detectedMaxTokens = num(m, "maxTokens")?.toInt()?.takeIf { it > 0 },
+                        detectedImages = str(m, "supportsImages")?.toBooleanStrictOrNull(),
+                    )
+                }.toMap()
+                vm.syncWorkBuddyProvider(region, if (str(answer, "status") == "signed-in") models.filter { enabled.isEmpty() || it in enabled } else emptyList(), meta, limits)
             }
         } catch (e: Exception) {
             status = context.getString(R.string.wb_error, e.message ?: e.javaClass.simpleName)
