@@ -4,7 +4,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -76,6 +78,12 @@ fun ModelBrandIcon(id: String, name: String, iconSize: androidx.compose.ui.unit.
     }
     Box(Modifier.size(iconSize), contentAlignment = Alignment.Center) {
         when {
+            // Official whale is wider than tall (57.4x42); keep its aspect
+            // instead of squashing into a square.
+            res == R.drawable.brand_deepseek -> androidx.compose.foundation.Image(
+                androidx.compose.ui.res.painterResource(res), null,
+                Modifier.width(iconSize).height(iconSize * 0.73f),
+                colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(c.labelPrimary))
             res == R.drawable.brand_hunyuan -> androidx.compose.foundation.Image(
                 androidx.compose.ui.res.painterResource(res), null, Modifier.size(iconSize * frac))
             res != null -> DIcon(res, size = iconSize * frac, tint = c.labelPrimary)
