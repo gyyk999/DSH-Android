@@ -119,6 +119,7 @@ stage_node() {
     touch "$NODE_SRC/.dsh-patched"
   fi
   target_env
+  export LDFLAGS="-Wl,-z,max-page-size=16384"
   cd "$NODE_SRC"
   if [ ! -f out/Release/build.ninja ] || [ "${RECONFIGURE:-0}" = 1 ]; then
     GYP_DEFINES="host_os=linux" ./configure \
