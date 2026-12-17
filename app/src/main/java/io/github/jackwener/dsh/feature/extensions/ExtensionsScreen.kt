@@ -175,7 +175,7 @@ private fun EngineGate(vm: ExtensionsViewModel) {
                 // line ("sdk channel closed" alone says nothing): show the tail.
                 (engine as? EngineState.Failed)?.message?.let { msg ->
                     msg.lineSequence().drop(1).filter { it.isNotBlank() }.toList()
-                        .takeLast(8).joinToString("\n").take(1200).ifEmpty { msg.take(200) }
+                        .takeLast(12).joinToString("\n").takeLast(2000).ifEmpty { msg.take(200) }
                 } ?: error?.let { ExtText.error(context, it) },
                 divider = false, leading = { StateDot(DotKind.Error) })
             SettingsRow(stringResource(R.string.ext_safe_mode_start), stringResource(R.string.ext_safe_mode_start_desc), stacked = true) {

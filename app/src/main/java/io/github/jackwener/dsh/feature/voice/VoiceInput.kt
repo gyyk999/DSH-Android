@@ -40,12 +40,14 @@ import java.util.Locale
  * Speech → composer text: the system recognizer streams partial results into the draft, and the
  * final text is sent after a short countdown ([VoiceMachine]) unless the user edits or cancels.
  *
- * Recognizer choice: try, in order, the on-device recognizer (API 31+), then every
- * recognition service other than DSH's own stub (system default first, then the OEM's —
- * Xiaomi/MIUI — then Google, then the rest; when DSH is the default assistant, the system
- * default recognizer *is* that stub). In-app only: never the RECOGNIZE_SPEECH activity
- * (its system white-box popup is not our UI); exhausted candidates surface a short
- * error in the composer strip and fall back to the keyboard.
+ * Recognizer choice: try, in order, the on-device recognizer (API 31+), the implicit
+ * system-default binding (createSpeechRecognizer(context) — the framework resolves
+ * Settings.Secure.voice_recognition_service even when queryIntentServices cannot
+ * enumerate that component, which is how the pre-chain version worked on Xiaomi),
+ * then every enumerated service other than DSH's own stub in the original order
+ * (system default, Google, OEM, rest). In-app only: never the RECOGNIZE_SPEECH
+ * activity (its system white-box popup is not our UI); exhausted candidates surface
+ * a short error in the composer strip and fall back to the keyboard.
  */
 @Stable
 class VoiceInput internal constructor(private val context: Context, private val composer: ComposerState, private val scope: CoroutineScope) {
@@ -58,8 +60,13 @@ class VoiceInput internal constructor(private val context: Context, private val 
     internal var requestPermission: () -> Unit = {}
 
     private var recognizer: SpeechRecognizer? = null
-    /** Untried recognizers this attempt, in order: null = on-device, else the service component. */
-    private var candidates: List<ComponentName?> = emptyList()
+    /** One recognizer to try: on-device, implicit system default, or an enumerated service. */
+    private sealed interface Candidate {
+        data object OnDevice : Candidate
+        data object SystemDefault : Candidate
+        data class Service(val component: ComponentName) : Candidate
+    }
+    private var candidates: List<Candidate> = emptyList()
     private var candidateIndex = 0
     private var draft = ""
     private var timer: Job? = null
@@ -71,12 +78,19 @@ class VoiceInput internal constructor(private val context: Context, private val 
         draft = composer.text
         val services = serviceRecognizers()
         val canOnDevice = Build.VERSION.SDK_INT >= 31 && runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(context) }.getOrDefault(false)
-        if (!canOnDevice && services.isEmpty()) {
+        // Implicit default binding counts as a candidate unless the default is
+        // our own stub (DSH set as default assistant) or nothing is set.
+        val default = runCatching { Settings.Secure.getString(context.contentResolver, "voice_recognition_service") }.getOrNull()
+            ?.let(ComponentName::unflattenFromString)
+        val canDefault = default != null && default.packageName != context.packageName
+        if (!canOnDevice && !canDefault && services.isEmpty()) {
             dispatch(VoiceEvent.Start); dispatch(VoiceEvent.Error(VoiceError.NoRecognizer))
             return
         }
         if (!permissionGranted()) { requestPermission(); return }
-        candidates = (if (canOnDevice) listOf(null) else emptyList()) + services
+        candidates = (if (canOnDevice) listOf(Candidate.OnDevice) else emptyList()) +
+            (if (canDefault) listOf(Candidate.SystemDefault) else emptyList()) +
+            services.map { Candidate.Service(it) }
         candidateIndex = 0
         dispatch(VoiceEvent.Start)
         listen(candidates[0])
@@ -106,12 +120,15 @@ class VoiceInput internal constructor(private val context: Context, private val 
 
     internal fun release() { cancel(); destroyRecognizer() }
 
-    /** [service] null = the on-device recognizer. A recognizer that cannot even be created falls through to the next candidate. */
-    private fun listen(service: ComponentName?) {
+    /** A recognizer that cannot even be created falls through to the next candidate. */
+    private fun listen(candidate: Candidate) {
         destroyRecognizer()
         val r = runCatching {
-            if (service == null && Build.VERSION.SDK_INT >= 31) SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
-            else SpeechRecognizer.createSpeechRecognizer(context, service)
+            when (candidate) {
+                Candidate.OnDevice -> SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+                Candidate.SystemDefault -> SpeechRecognizer.createSpeechRecognizer(context)
+                is Candidate.Service -> SpeechRecognizer.createSpeechRecognizer(context, candidate.component)
+            }
         }.getOrNull() ?: return advanceOrFail(SpeechRecognizer.ERROR_CLIENT)
         recognizer = r
         r.setRecognitionListener(Listener(r))
@@ -122,7 +139,7 @@ class VoiceInput internal constructor(private val context: Context, private val 
     private fun advanceOrFail(error: Int) {
         candidateIndex++
         val next = candidates.getOrNull(candidateIndex)
-        if (next != null || candidateIndex < candidates.size) return listen(next)
+        if (next != null) return listen(next)
         destroyRecognizer()
         dispatch(VoiceEvent.Error(VoiceMachine.errorOf(error, permissionGranted())))
     }
@@ -195,7 +212,7 @@ class VoiceInput internal constructor(private val context: Context, private val 
         .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
         .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
 
-    /** Every recognition service but our own stub, best first: system default, OEM (Xiaomi/MIUI), Google, the rest. */
+    /** Every recognition service but our own stub, original order: system default, Google, OEM (Xiaomi/MIUI), the rest. */
     private fun serviceRecognizers(): List<ComponentName> {
         val pm = context.packageManager
         val all = runCatching { pm.queryIntentServices(Intent(RecognitionService.SERVICE_INTERFACE), 0) }.getOrDefault(emptyList())
@@ -205,8 +222,8 @@ class VoiceInput internal constructor(private val context: Context, private val 
             ?.let(ComponentName::unflattenFromString)
         fun rank(c: ComponentName) = when {
             c == default -> 0
-            OEM_PREFIXES.any { c.packageName.startsWith(it) } -> 1
-            c.packageName in PREFERRED -> 2
+            c.packageName in PREFERRED -> 1
+            OEM_PREFIXES.any { c.packageName.startsWith(it) } -> 2
             else -> 3
         }
         return all.sortedBy { rank(it) }

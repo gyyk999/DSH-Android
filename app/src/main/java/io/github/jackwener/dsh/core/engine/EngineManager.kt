@@ -353,7 +353,13 @@ class EngineManager @Inject constructor(
     }
 
     private fun engineLogTail(): String? = runCatching {
-        EngineDiagnostics.logTail(context, 600)
+        // 600 chars hid the fatal line; include the system exit reason too
+        // (signal/LMK deaths write nothing to stderr, only the exit record).
+        EngineDiagnostics.collectExitInfo(context)
+        val exit = EngineDiagnostics.exitRecords(context).firstOrNull()
+            ?.takeIf { System.currentTimeMillis() - it.time < 10 * 60_000 }?.summary
+        listOfNotNull(exit?.let { "exit: $it" }, EngineDiagnostics.logTail(context, 8000))
+            .joinToString("\n").ifBlank { null }
     }.getOrNull()
 
     /** Called when there is no running work; stops the engine after [IDLE_MS] (never with 引擎常驻). */

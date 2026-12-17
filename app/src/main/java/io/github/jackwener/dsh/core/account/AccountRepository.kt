@@ -276,9 +276,15 @@ class AccountRepository @Inject constructor(
                     DeepSeekModelMeta(id, m.s("name"), m.s("description"), m.o("badge")?.s("label"))
                 }
                 val routes = d.a("routes").orEmpty().mapNotNull { it as? JsonObject }
-                val badge = models.firstNotNullOfOrNull { it.badgeLabel }
+                // The badge that matters is deepseek-flash's, not any model's.
+                val badge = models.firstOrNull { it.id == "deepseek-flash" }?.badgeLabel
+                val routeErrors = routes.mapNotNull { r -> r.s("error")?.let { "${r.s("route")} 失败 $it" } }
                 _deepSeekCatalogStatus.value = when {
                     badge != null -> "模型目录已更新 · 快照 $badge"
+                    // Empty + route errors = credentials present but rejected,
+                    // not "no credentials": say what the routes actually said.
+                    models.isEmpty() && routeErrors.isNotEmpty() ->
+                        "模型目录为空（${routeErrors.joinToString("；")}）"
                     models.isEmpty() -> "模型目录为空：未登录 DeepSeek 账号且未填 API key 时拉不到目录（徽标）"
                     else -> {
                         val detail = routes.joinToString("；") { r ->
@@ -286,7 +292,9 @@ class AccountRepository @Inject constructor(
                             if (err != null) "${r.s("route")} 失败 $err"
                             else "${r.s("route")} ${r.s("count") ?: "?"} 个模型、无徽标"
                         }
-                        "目录已拉取但无徽标（$detail）"
+                        // A failed listing also returns the built-in catalog
+                        // badge-less; do not claim the server sent no badge.
+                        "目录无徽标（拉取失败或服务端未下发；$detail）"
                     }
                 }
                 if (models.isEmpty()) return@launch

@@ -220,7 +220,12 @@ object KernelManager {
         val keep = dedupe(context, all).map { it.id }.toSet()
         val pending = runCatching { pendingFile(context).readLines() }.getOrNull()
             ?.map { it.trim() }?.toSet() ?: emptySet()
-        all.filter { it.id !in keep && it.id !in pending }.forEach {
+        // Never delete the active slot or the slot the running engine booted
+        // from: confirmSwitch prunes from :main while the engine runs, and
+        // deleting its directory breaks lazy module loads mid-session.
+        val booted = runCatching { bootedFile(context).readText().trim() }.getOrNull()
+        val protect = pending + activeSlotId(context) + listOfNotNull(booted)
+        all.filter { it.id !in keep && it.id !in protect }.forEach {
             Log.i(TAG, "merging duplicate kernel slot ${it.id} (${displayVersion(it.version)})")
             File(slotsRoot(context), it.id).deleteRecursively()
         }
@@ -248,7 +253,7 @@ object KernelManager {
         }
         val active = activeSlot(context)
         val dir = if (active.bundled) ensureBundled(context) else File(slotsRoot(context), active.id)
-        if (!active.bundled && !slotIntact(dir, active.version)) {
+        if (!active.bundled && (!slotIntact(dir, active.version) || !active.compatible)) {
             Log.w(TAG, "active kernel ${active.id} missing/corrupt; falling back to bundled")
             activeFile(context).delete(); pendingFile(context).delete(); trialFile(context).delete()
             val bundled = ensureBundled(context)

@@ -367,8 +367,12 @@ export function prepareBoot(env = process.env) {
   //    paused are selected again, once; a plugin that really breaks boot brings safe mode back after
   //    two more failed boots (those are counted per engine build, below).
   const version = engineVersion(p, env)
+  // Compare by display version: the build-hash suffix changes on every JS
+  // edit, and counting/clearing per hash meant safe mode never engaged
+  // while the user kept installing fixed builds (each reset the counter).
+  const display = v => (v ?? '').replace(/-[a-z][0-9a-f]{8,}$/, '')
   const installed = installedOf(manifest)
-  if (state.safeMode.active === true && version !== '' && state.safeMode.engineVersion !== version) {
+  if (state.safeMode.active === true && version !== '' && display(state.safeMode.engineVersion) !== display(version)) {
     const paused = Object.entries(state.suspended).filter(([, s]) => s?.reason === 'safe-mode').map(([name]) => name)
     for (const name of paused) delete state.suspended[name]
     const saved = Array.isArray(state.safeMode.savedBundles) ? state.safeMode.savedBundles : []
@@ -386,7 +390,7 @@ export function prepareBoot(env = process.env) {
   //    DSH_ANDROID_SAFE_MODE=1 the user, =crash-loop the app's crash breaker)
   const trailing = (() => {
     let n = 0
-    for (const b of [...journal.boots].reverse()) { if (b.phase === 'booting' && (b.engineVersion ?? '') === version) n += 1; else break }
+    for (const b of [...journal.boots].reverse()) { if (b.phase === 'booting' && display(b.engineVersion) === display(version)) n += 1; else break }
     return n
   })()
   const thirdParty = bundles.filter(isThirdParty)
