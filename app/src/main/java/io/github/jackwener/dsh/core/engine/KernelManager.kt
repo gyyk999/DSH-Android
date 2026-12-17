@@ -65,7 +65,6 @@ data class KernelRelease(
 object KernelManager {
     private const val TAG = "KernelManager"
     private const val REPO = "gyyk999/DSH-Android"
-    private const val MAX_DOWNLOADED_SLOTS = 2
 
     private fun slotsRoot(context: Context) = File(context.filesDir, "engine-slots").apply { mkdirs() }
     private fun activeFile(context: Context) = File(context.filesDir, "engine-active")
@@ -163,15 +162,9 @@ object KernelManager {
         File(slotsRoot(context), slotId).deleteRecursively()
     }
 
-    /** Keep the bundled slot + the newest [MAX_DOWNLOADED_SLOTS] downloaded (never the active one). */
+    /** Downloaded slots are never auto-deleted — the user switches/deletes them by hand.
+     *  Only the legacy pre-slot engine dir (a duplicate of the bundled slot) is cleaned. */
     private fun prune(context: Context) {
-        val active = activeSlotId(context)
-        val downloaded = listSlots(context).filter { !it.bundled }
-        downloaded.drop(MAX_DOWNLOADED_SLOTS).filter { it.id != active }.forEach {
-            Log.i(TAG, "pruning old kernel slot ${it.id}")
-            File(slotsRoot(context), it.id).deleteRecursively()
-        }
-        // Legacy pre-slot engine dirs are dead weight once migrated.
         File(context.filesDir, "engine").deleteRecursively()
     }
 
@@ -261,8 +254,17 @@ object KernelManager {
         check(tmp.renameTo(out)) { "could not store kernel backup" }
         dir.listFiles()?.filter { it != out }?.forEach { it.delete() }
         Log.i(TAG, "pre-switch data backup: ${out.name} (${out.length()} bytes)")
-        return out
+        return out.sortedWith { a, b ->
+            val (ka, kb) = versionKey(a.version) to versionKey(b.version)
+            var cmp = 0
+            for (i in 0 until maxOf(ka.size, kb.size)) { cmp = (kb.getOrElse(i) { 0 }).compareTo(ka.getOrElse(i) { 0 }); if (cmp != 0) break }
+            if (cmp != 0) cmp else b.publishedAt.compareTo(a.publishedAt)
+        }
     }
+
+    /** Numeric version parts for ordering (0.3.0-rc.3-a… > 0.2.1-rc.5-a…), suffix ignored. */
+    private fun versionKey(version: String): List<Int> =
+        version.substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
 
     // ---- download -----------------------------------------------------------
 

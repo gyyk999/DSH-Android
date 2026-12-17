@@ -975,6 +975,7 @@
     <string name="kernel_check">检查更新</string>
     <string name="kernel_checking">检查中…</string>
     <string name="kernel_no_releases">暂无可下载的内核</string>
+    <string name="kernel_up_to_date">已是最新版</string>
     <string name="kernel_latest">最新内核 %1$s</string>
     <string name="kernel_download_latest">下载 %1$s</string>
     <string name="kernel_download">下载</string>
@@ -991,5 +992,5 @@
     <string name="kernel_deleting">删除中…</string>
     <string name="kernel_deleted">已删除内核 %1$s</string>
     <string name="kernel_incompatible">与当前 App 不兼容</string>
-    <string name="kernel_note">保留随包版本和最近 2 个下载版本。下载包经 SHA-256 校验，不过直接丢弃。切换会重启引擎；新内核写过的数据旧内核可能读不了，切换前备份在应用数据 kernel-backups 目录。</string>
+    <string name="kernel_note">旧版本不会自动删除，自己切换、自己删。下载包经 SHA-256 校验，不过直接丢弃。切换会重启引擎；新内核写过的数据旧内核可能读不了，切换前备份在应用数据 kernel-backups 目录。</string>
 </resources>

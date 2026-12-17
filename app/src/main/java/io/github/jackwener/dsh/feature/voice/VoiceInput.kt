@@ -41,9 +41,12 @@ import java.util.Locale
  * Speech → composer text: the system recognizer streams partial results into the draft, and the
  * final text is sent after a short countdown ([VoiceMachine]) unless the user edits or cancels.
  *
- * Recognizer choice: the on-device one (API 31+) when the system has it, else a recognition
- * service other than DSH's own stub (when DSH is the default assistant, the system default
- * recognizer *is* that stub), else the RECOGNIZE_SPEECH activity of some app, else the keyboard.
+ * Recognizer choice: try, in order, the on-device recognizer (API 31+), then every
+ * recognition service other than DSH's own stub (system default first, then the OEM's —
+ * Xiaomi/MIUI — then Google, then the rest; when DSH is the default assistant, the system
+ * default recognizer *is* that stub), then the RECOGNIZE_SPEECH activity of some app, else
+ * the keyboard. OEM services routinely refuse (error 9) for apps they don't know, so one
+ * refusal must not end the attempt while another recognizer remains untried.
  */
 @Stable
 class VoiceInput internal constructor(private val context: Context, private val composer: ComposerState, private val scope: CoroutineScope) {
@@ -57,10 +60,9 @@ class VoiceInput internal constructor(private val context: Context, private val 
     internal var launchActivity: (Intent) -> Boolean = { false }
 
     private var recognizer: SpeechRecognizer? = null
-    private var onDevice = false
-    /** Whether the on-device recognizer exists this attempt, and whether the one switch to the other recognizer is spent. */
-    private var onDeviceAvailable = false
-    private var retried = false
+    /** Untried recognizers this attempt, in order: null = on-device, else the service component. */
+    private var candidates: List<ComponentName?> = emptyList()
+    private var candidateIndex = 0
     private var draft = ""
     private var timer: Job? = null
 
@@ -69,18 +71,18 @@ class VoiceInput internal constructor(private val context: Context, private val 
     fun start() {
         cancel()
         draft = composer.text
-        val service = serviceRecognizer()
+        val services = serviceRecognizers()
         val canOnDevice = Build.VERSION.SDK_INT >= 31 && runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(context) }.getOrDefault(false)
-        if (!canOnDevice && service == null) {
+        if (!canOnDevice && services.isEmpty()) {
             // No in-app recognizer: a recognizer activity needs no microphone permission of ours.
             if (launchActivity(recognizeIntent())) dispatch(VoiceEvent.Start) else dispatch(VoiceEvent.Start).also { dispatch(VoiceEvent.Error(VoiceError.NoRecognizer)) }
             return
         }
         if (!permissionGranted()) { requestPermission(); return }
-        retried = false
-        onDeviceAvailable = canOnDevice
+        candidates = (if (canOnDevice) listOf(null) else emptyList()) + services
+        candidateIndex = 0
         dispatch(VoiceEvent.Start)
-        listen(onDevice = canOnDevice, service)
+        listen(candidates[0])
     }
 
     /** Stops taking audio: the recognizer then delivers the final result (nothing heard yet: just cancels). */
@@ -113,19 +115,29 @@ class VoiceInput internal constructor(private val context: Context, private val 
 
     internal fun release() { cancel(); destroyRecognizer() }
 
-    private fun listen(onDevice: Boolean, service: ComponentName?) {
+    /** [service] null = the on-device recognizer. A recognizer that cannot even be created falls through to the next candidate. */
+    private fun listen(service: ComponentName?) {
         destroyRecognizer()
-        this.onDevice = onDevice
         val r = runCatching {
-            if (onDevice && Build.VERSION.SDK_INT >= 31) SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+            if (service == null && Build.VERSION.SDK_INT >= 31) SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
             else SpeechRecognizer.createSpeechRecognizer(context, service)
-        }.getOrNull() ?: return dispatch(VoiceEvent.Error(VoiceError.NoRecognizer))
+        }.getOrNull() ?: return advanceOrFail(SpeechRecognizer.ERROR_CLIENT)
         recognizer = r
-        r.setRecognitionListener(Listener(r, service))
-        runCatching { r.startListening(recognizeIntent()) }.onFailure { dispatch(VoiceEvent.Error(VoiceError.Other)) }
+        r.setRecognitionListener(Listener(r))
+        runCatching { r.startListening(recognizeIntent()) }.onFailure { advanceOrFail(SpeechRecognizer.ERROR_CLIENT) }
     }
 
-    private inner class Listener(private val r: SpeechRecognizer, private val service: ComponentName?) : RecognitionListener {
+    /** Next untried recognizer; exhausted, the RECOGNIZE_SPEECH activity; that too unavailable, surface [error]. */
+    private fun advanceOrFail(error: Int) {
+        candidateIndex++
+        val next = candidates.getOrNull(candidateIndex)
+        if (next != null || candidateIndex < candidates.size) return listen(next)
+        destroyRecognizer()
+        if (launchActivity(recognizeIntent())) return
+        dispatch(VoiceEvent.Error(VoiceMachine.errorOf(error, permissionGranted())))
+    }
+
+    private inner class Listener(private val r: SpeechRecognizer) : RecognitionListener {
         private val current get() = recognizer === r
         override fun onReadyForSpeech(params: Bundle?) { if (current) dispatch(VoiceEvent.Ready) }
         override fun onBeginningOfSpeech() {}
@@ -138,9 +150,10 @@ class VoiceInput internal constructor(private val context: Context, private val 
         override fun onError(error: Int) {
             if (!current) return
             val heard = (state as? VoiceState.Listening)?.text.orEmpty()
-            // One switch to the other recognizer (either way on error 9); see VoiceMachine.retryTarget.
-            val target = VoiceMachine.retryTarget(error, onDevice, onDeviceAvailable, service != null, heard.isEmpty(), retried)
-            if (target != null) { retried = true; return listen(onDevice = target, service) }
+            // Nothing heard yet: this recognizer refused/failed — try the next one (OEM
+            // services error 9 for unknown apps while another recognizer works fine).
+            // Heard text counts as the result instead of retrying over it.
+            if (heard.isEmpty() && error != SpeechRecognizer.ERROR_NO_MATCH && error != SpeechRecognizer.ERROR_SPEECH_TIMEOUT) return advanceOrFail(error)
             dispatch(VoiceEvent.Error(VoiceMachine.errorOf(error, permissionGranted())))
         }
     }
@@ -192,21 +205,28 @@ class VoiceInput internal constructor(private val context: Context, private val 
         .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
         .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
 
-    /** The system default recognition service unless it is our own stub, else a known good one, else any. */
-    private fun serviceRecognizer(): ComponentName? {
+    /** Every recognition service but our own stub, best first: system default, OEM (Xiaomi/MIUI), Google, the rest. */
+    private fun serviceRecognizers(): List<ComponentName> {
         val pm = context.packageManager
         val all = runCatching { pm.queryIntentServices(Intent(RecognitionService.SERVICE_INTERFACE), 0) }.getOrDefault(emptyList())
-            .map { ComponentName(it.serviceInfo.packageName, it.serviceInfo.name) }.filter { it.packageName != context.packageName }
-        if (all.isEmpty()) return null
+            .map { ComponentName(it.serviceInfo.packageName, it.serviceInfo.name) }
+            .filter { it.packageName != context.packageName }.distinct()
         val default = runCatching { Settings.Secure.getString(context.contentResolver, "voice_recognition_service") }.getOrNull()
             ?.let(ComponentName::unflattenFromString)
-        return all.firstOrNull { it == default } ?: PREFERRED.firstNotNullOfOrNull { p -> all.firstOrNull { it.packageName == p } } ?: all.first()
+        fun rank(c: ComponentName) = when {
+            c == default -> 0
+            OEM_PREFIXES.any { c.packageName.startsWith(it) } -> 1
+            c.packageName in PREFERRED -> 2
+            else -> 3
+        }
+        return all.sortedBy { rank(it) }
     }
 
     companion object {
         private const val TICK_MS = 50L
         private const val ERROR_SHOWN_MS = 4000L
         private val PREFERRED = listOf("com.google.android.googlequicksearchbox", "com.google.android.tts", "com.google.android.as")
+        private val OEM_PREFIXES = listOf("com.miui.", "com.xiaomi.")
     }
 }
 

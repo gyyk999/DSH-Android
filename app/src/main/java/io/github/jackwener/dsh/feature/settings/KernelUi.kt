@@ -33,7 +33,7 @@ import io.github.jackwener.dsh.core.engine.KernelSlot
 import kotlinx.coroutines.launch
 
 /**
- * 内核管理: current engine version, downloaded slots (bundled + newest 2),
+ * 内核管理: current engine version, downloaded slots (kept until deleted by hand),
  * download from GitHub Releases, switch with backup + auto-rollback, delete
  * non-active slots. Switching restarts the engine; a kernel that fails to
  * boot rolls back to the previous one automatically.
@@ -79,12 +79,15 @@ fun KernelSection(vm: SettingsViewModel) {
                 DButton(stringResource(R.string.kernel_check), {
                     run(context.getString(R.string.kernel_checking)) {
                         releases = vm.kernelReleases()
-                        if (releases.isEmpty()) context.getString(R.string.kernel_no_releases)
-                        else context.getString(R.string.kernel_latest, releases.first().version)
+                        when {
+                            releases.isEmpty() -> context.getString(R.string.kernel_no_releases)
+                            releases.first().version == active?.version -> context.getString(R.string.kernel_up_to_date)
+                            else -> context.getString(R.string.kernel_latest, releases.first().version)
+                        }
                     }
                 }, variant = BtnVariant.Outline, size = BtnSize.Sm, enabled = busy == null)
                 val latest = releases.firstOrNull()
-                if (latest != null && slots.none { it.version == latest.version && !it.bundled }) {
+                if (latest != null && latest.version != active?.version && slots.none { it.version == latest.version }) {
                     DButton(stringResource(R.string.kernel_download_latest, latest.version), {
                         run(context.getString(R.string.kernel_downloading)) {
                             var pct = 0
