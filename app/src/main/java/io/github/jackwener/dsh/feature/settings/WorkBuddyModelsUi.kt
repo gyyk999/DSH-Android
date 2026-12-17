@@ -36,7 +36,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -46,7 +45,6 @@ import io.github.jackwener.dsh.core.designsystem.BtnVariant
 import io.github.jackwener.dsh.core.designsystem.DButton
 import io.github.jackwener.dsh.core.designsystem.DCheckbox
 import io.github.jackwener.dsh.core.designsystem.DIcon
-import io.github.jackwener.dsh.core.designsystem.DInput
 import io.github.jackwener.dsh.core.designsystem.Dsh
 import io.github.jackwener.dsh.core.designsystem.DshType
 import io.github.jackwener.dsh.core.designsystem.FilterPill
@@ -217,20 +215,27 @@ fun WorkBuddyModelsCard(
                         if (wbStr(m, "supportsImages") == "true") stringResource(R.string.wb_images) else null,
                     ).joinToString(" · ")
                     if (meta.isNotEmpty()) Text(meta, style = DshType.xxs12, color = c.labelTertiary)
-                    var budgetText by remember(id, budgets[id]) { mutableStateOf(budgets[id]?.toString().orEmpty()) }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(stringResource(R.string.wb_context_budget), style = DshType.xxs12, color = c.labelSecondary)
-                            DInput(budgetText, { budgetText = it.filter { ch -> ch.isDigit() } },
-                                placeholder = (nativeCtx ?: ctx)?.toString() ?: "", keyboardType = KeyboardType.Number)
+                    // Context budget as tiers (like reasoning effort), derived from the
+                    // model's real window: standard steps below it plus the full window.
+                    // No hand-typed numbers. 默认 = catalog window, no budget saved.
+                    val maxCtx = nativeCtx ?: ctx
+                    if (maxCtx != null && maxCtx > 0) {
+                        Text(stringResource(R.string.wb_context_budget), style = DshType.xxs12, color = c.labelSecondary)
+                        val steps = listOf(131_072L, 262_144L, 524_288L, 786_432L)
+                        val tiers = (steps.filter { it < maxCtx } + maxCtx +
+                            listOfNotNull(budgets[id]?.takeIf { it in 1 until maxCtx })).distinct().sorted()
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilterPill(stringResource(R.string.wb_context_default, Fmt.tokens(ctx ?: maxCtx)), budgets[id] == null) {
+                                val next = budgets - id; budgetDraft = next; save(budgetMap = next)
+                            }
+                            tiers.forEach { t ->
+                                FilterPill(Fmt.tokens(t), budgets[id] == t) {
+                                    val next = budgets + (id to t); budgetDraft = next; save(budgetMap = next)
+                                }
+                            }
                         }
-                        DButton(stringResource(R.string.wb_apply), {
-                            val v = budgetText.toLongOrNull()
-                            val next = if (v == null || v <= 0) budgets - id else budgets + (id to v)
-                            budgetDraft = next; save(budgetMap = next)
-                        }, variant = BtnVariant.Outline, size = BtnSize.Sm, enabled = !saving)
+                        Text(stringResource(R.string.wb_context_budget_hint), style = DshType.xxs12, color = c.labelTertiary)
                     }
-                    Text(stringResource(R.string.wb_context_budget_hint), style = DshType.xxs12, color = c.labelTertiary)
                 }
             }
         }

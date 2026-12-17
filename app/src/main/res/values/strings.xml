@@ -964,7 +964,8 @@
     <string name="wb_context">上下文 %1$s</string>
     <string name="wb_max_output">最大输出 %1$s</string>
     <string name="wb_images">支持图片</string>
-    <string name="wb_context_budget">上下文预算（tokens，空=默认）</string>
+    <string name="wb_context_default">默认 %1$s</string>
+    <string name="wb_context_budget">上下文预算</string>
     <string name="wb_context_budget_hint">限制本机发给该模型的上下文长度，改完保存到插件设置。</string>
     <string name="wb_apply">应用</string>
     <string name="wb_save_error">保存失败：%1$s</string>
