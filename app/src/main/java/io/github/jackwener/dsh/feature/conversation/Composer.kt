@@ -687,18 +687,21 @@ private fun ModelMenuRow(
     onClick: () -> Unit,
 ) {
     val c = Dsh.colors
+    // Width: the stock menu is content-sized (DMenu min 200dp, 13sp rows);
+    // 248-308dp keeps names whole with badge+multiplier without the old
+    // 340dp sprawl. Name takes remaining space (no competing spacer), and
+    // may wrap to a second line instead of truncating.
     Row(
-        Modifier.widthIn(min = 264.dp, max = 340.dp).heightIn(min = 44.dp)
+        Modifier.widthIn(min = 248.dp, max = 308.dp).heightIn(min = 44.dp)
             .pressable(onClick, Radius.md).padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        ModelBrandIcon(id, name, iconSize = 26.dp)
-        Text(name, Modifier.weight(1f, fill = false), style = DshType.base16m, color = c.labelPrimary,
-            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        ModelBrandIcon(id, name, iconSize = 22.dp)
+        Text(name, Modifier.weight(1f), style = DshType.s14m, color = c.labelPrimary,
+            maxLines = 2, overflow = TextOverflow.Ellipsis)
         if (badgeLabel != null) ModelBadgeChip(badgeLabel, badgeColor)
-        if (multiplier != null) Text(formatMultiplier(multiplier), style = DshType.s14, color = c.labelTertiary, maxLines = 1)
-        Spacer(Modifier.weight(1f))
+        if (multiplier != null) Text(formatMultiplier(multiplier), style = DshType.xs13, color = c.labelTertiary, maxLines = 1)
         if (selected) DIcon(R.drawable.dsw_check_outline, size = 16.dp, tint = c.success)
     }
 }

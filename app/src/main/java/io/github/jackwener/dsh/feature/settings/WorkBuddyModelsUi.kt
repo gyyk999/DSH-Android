@@ -127,7 +127,7 @@ fun WorkBuddyModelsCard(
         saving = true; saveError = null
         scope.launch {
             val value = buildJsonObject {
-                if (shownSet != null) put("enabledModelIds", JsonArray(shownSet.sorted().map { JsonPrimitive(it) }))
+                if (shownSet != null) put("enabledModelIds", JsonArray(models.mapNotNull { wbStr(it, "id") }.filter { it in shownSet }.map { JsonPrimitive(it) }))
                 if (effortMap != null) put("defaultThinkingEfforts", buildJsonObject { effortMap.forEach { (k, v) -> put(k, v) } })
                 if (budgetMap != null) put("contextBudgets", buildJsonObject { budgetMap.forEach { (k, v) -> put(k, v) } })
             }
