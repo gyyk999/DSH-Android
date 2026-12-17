@@ -2,6 +2,7 @@ package io.github.jackwener.dsh.feature.conversation
 
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -90,16 +91,16 @@ fun ModeChip(
             }
             if (!locked) Chevron(Modifier.padding(start = 2.dp), size = 12.dp)
         }
-        DMenu(open, { onOpen(false) }) {
+        DMenu(open, { onOpen(false) }, centered = true) {
             MenuSectionTitle(stringResource(R.string.mode_menu_title))
             if (locked) {
                 MenuItem(label, { onOpen(false) }, ModeUi.icon(mode), ModeUi.summary(mode), selected = true)
-                Text(stringResource(R.string.mode_locked), Modifier.widthIn(max = 280.dp).padding(horizontal = 12.dp, vertical = 8.dp), style = DshType.xxs12, color = c.labelCaption)
+                Text(stringResource(R.string.mode_locked), Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), style = DshType.xxs12, color = c.labelCaption)
             } else {
                 modes.forEach { m ->
                     MenuItem(ModeUi.name(m), { onOpen(false); onMode(m.id) }, ModeUi.icon(m), ModeUi.summary(m), selected = m.id == mode.id)
                 }
-                Text(stringResource(R.string.mode_menu_hint), Modifier.widthIn(max = 280.dp).padding(horizontal = 12.dp, vertical = 8.dp), style = DshType.xxs12, color = c.labelCaption)
+                Text(stringResource(R.string.mode_menu_hint), Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), style = DshType.xxs12, color = c.labelCaption)
             }
             onManage?.let {
                 MenuDivider()

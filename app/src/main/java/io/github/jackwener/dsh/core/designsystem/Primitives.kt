@@ -1,6 +1,15 @@
 package io.github.jackwener.dsh.core.designsystem
 
 import androidx.annotation.DrawableRes
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.LinearEasing
@@ -23,6 +32,8 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -348,12 +359,50 @@ fun DMenu(
     expanded: Boolean, onDismiss: () -> Unit, modifier: Modifier = Modifier, offset: DpOffset = DpOffset(0.dp, 4.dp),
     /** false keeps focus (and the keyboard) on the text field underneath, e.g. the "/" command menu. */
     focusable: Boolean = true,
+    /**
+     * Centered popup like the model picker (composer add / permission / mode
+     * menus): screen-centered, 82% width (max 320dp), Radius.xl, scrollable —
+     * instead of an anchored DropdownMenu whose width/position felt off.
+     */
+    centered: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val c = Dsh.colors
+    if (centered) {
+        if (!expanded) return
+        val config = LocalConfiguration.current
+        val density = LocalDensity.current
+        val widthDp = minOf(320, (config.screenWidthDp * 0.82f).toInt()).dp
+        val maxHeightDp = (config.screenHeightDp * 0.72f).toInt().dp
+        val marginPx = with(density) { 12.dp.roundToPx() }
+        val provider = remember(marginPx) {
+            object : PopupPositionProvider {
+                override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize): IntOffset {
+                    val x = ((windowSize.width - popupContentSize.width) / 2)
+                        .coerceIn(marginPx, maxOf(marginPx, windowSize.width - popupContentSize.width - marginPx))
+                    val y = ((windowSize.height - popupContentSize.height) / 2).coerceAtLeast(marginPx)
+                    return IntOffset(x, y)
+                }
+            }
+        }
+        Popup(popupPositionProvider = provider, onDismissRequest = onDismiss,
+            properties = PopupProperties(focusable = focusable)) {
+            Column(
+                modifier.width(widthDp).heightIn(max = maxHeightDp)
+                    .shadow(12.dp, Radius.xl)
+                    .clip(Radius.xl)
+                    .background(if (c.isDark) Color(0xFF303136) else Color(0xFFF8F9FA))
+                    .border(Hairline, c.borderL2, Radius.xl)
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = 6.dp),
+                content = content,
+            )
+        }
+        return
+    }
     DropdownMenu(
-        expanded, onDismiss, modifier.widthIn(min = 200.dp).padding(horizontal = 4.dp), offset = offset,
-        properties = androidx.compose.ui.window.PopupProperties(focusable = focusable),
+        expanded, onDismiss, modifier.widthIn(min = 200.dp, max = 280.dp).padding(horizontal = 4.dp), offset = offset,
+        properties = PopupProperties(focusable = focusable),
         shape = Radius.lg, containerColor = if (c.isDark) Color(0xFF303136) else Color(0xFFF8F9FA),
         tonalElevation = 0.dp, shadowElevation = 8.dp,
         border = androidx.compose.foundation.BorderStroke(Hairline, c.borderL2), content = content,
@@ -374,12 +423,12 @@ fun MenuItem(
     val c = Dsh.colors
     val fg = if (danger) c.error else c.labelPrimary
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 40.dp).alpha(if (enabled) 1f else 0.4f).pressable(onClick, Radius.md, enabled).padding(horizontal = 8.dp, vertical = 6.dp),
+        Modifier.fillMaxWidth().heightIn(min = 44.dp).alpha(if (enabled) 1f else 0.4f).pressable(onClick, Radius.md, enabled).padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (icon != null) DIcon(icon, size = 16.dp, tint = if (danger) c.error else c.menuIcon)
+        if (icon != null) DIcon(icon, size = 18.dp, tint = if (danger) c.error else c.menuIcon)
         Column(Modifier.weight(1f)) {
-            Text(text, style = DshType.xs13, color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(text, style = DshType.s14m, color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (description != null) Text(description, style = DshType.xxs12, color = c.labelCaption, maxLines = 2)
         }
         trailing?.invoke()
@@ -389,10 +438,10 @@ fun MenuItem(
 
 @Composable
 fun MenuSectionTitle(text: String) =
-    Text(text, Modifier.padding(start = 8.dp, top = 8.dp, bottom = 2.dp), style = DshType.xxxs11m, color = Dsh.colors.labelTertiary)
+    Text(text, Modifier.padding(start = 12.dp, top = 8.dp, bottom = 2.dp), style = DshType.xxxs11m, color = Dsh.colors.labelTertiary)
 
 @Composable
-fun MenuDivider() = Box(Modifier.padding(vertical = 4.dp, horizontal = 8.dp).fillMaxWidth().height(Hairline).background(Dsh.colors.borderL2))
+fun MenuDivider() = Box(Modifier.padding(vertical = 4.dp, horizontal = 12.dp).fillMaxWidth().height(Hairline).background(Dsh.colors.borderL2))
 
 // ---- dialogs ----------------------------------------------------------------------------------
 

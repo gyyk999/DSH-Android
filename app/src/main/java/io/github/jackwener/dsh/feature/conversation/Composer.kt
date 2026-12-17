@@ -342,7 +342,7 @@ fun Composer(
                 Box(Modifier.size(28.dp).clip(CircleShape).background(c.selector).pressable({ if (settled()) plusOpen = true }, CircleShape), contentAlignment = Alignment.Center) {
                     DIcon(R.drawable.dsw_plus_outline, size = 14.dp, tint = c.labelPrimary, contentDescription = stringResource(R.string.plus_hint))
                 }
-                DMenu(plusOpen || slashOpen, { plusOpen = false; slashOpen = false; if (state.text == "/") state.text = "" }, focusable = !slashOpen) {
+                DMenu(plusOpen || slashOpen, { plusOpen = false; slashOpen = false; if (state.text == "/") state.text = "" }, focusable = !slashOpen, centered = true) {
                     val close = { plusOpen = false; slashOpen = false; if (state.text == "/") state.text = "" }
                     MenuSectionTitle(stringResource(R.string.menu_add))
                     MenuItem(stringResource(R.string.menu_image), { close(); pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, R.drawable.dsw_fullscreen_outline)
@@ -366,7 +366,7 @@ fun Composer(
                 Chip(PresetUi.icon(preset), if (narrow) null else stringResource(PresetUi.label(preset)), { if (settled()) presetOpen = true },
                     description = stringResource(R.string.permission_chip_desc, stringResource(PresetUi.label(preset))),
                     tint = if (full) c.warnLabel else c.labelSecondary, background = if (full) c.warnTertiary else Color.Transparent)
-                DMenu(presetOpen, { presetOpen = false }) {
+                DMenu(presetOpen, { presetOpen = false }, centered = true) {
                     PermissionPreset.entries.forEach { p ->
                         MenuItem(stringResource(PresetUi.label(p)), {
                             presetOpen = false
