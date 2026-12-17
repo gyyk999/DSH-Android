@@ -340,7 +340,7 @@ object KernelManager {
      *  beats its rc's; the build-hash suffix is ignored). */
     private fun versionKey(version: String): List<Int> {
         val base = version.substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
-        val rc = Regex("-rc\.(\d+)").find(version)?.groupValues?.get(1)?.toIntOrNull()
+        val rc = Regex("-rc\\.(\\d+)").find(version)?.groupValues?.get(1)?.toIntOrNull()
         return base + (rc ?: 999)
     }
 

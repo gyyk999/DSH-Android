@@ -219,7 +219,7 @@ fun DefaultModelCard(vm: SettingsViewModel) {
     }
     // Catalog (1214 badge) status: tap to force-refresh. Says why when there is no badge.
     if (catalogStatus != null) Text(catalogStatus, Modifier.padding(start = 4.dp, top = 8.dp)
-        .androidx.compose.foundation.clickable { account?.refreshDeepSeekModels(force = true) },
+        .clickable { account?.refreshDeepSeekModels(force = true) },
         style = DshType.xxs12, color = c.labelTertiary)
 }
 
