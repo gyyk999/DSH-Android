@@ -96,7 +96,7 @@ object ReasoningLevels {
     /** llm-service-lite LEVEL_LABELS (ReasoningTest checks them against the vendored JS); the engine's answer carries the same. */
     internal val LABELS = mapOf(
         "minimal" to "Minimal", "low" to "Low", "medium" to "Medium", "high" to "High", "xhigh" to "Extra high", "max" to "Max",
-        "ultra" to "Ultra", "adaptive" to "Adaptive", "enabled" to "Enabled", "disabled" to "Disabled",
+        "ultra" to "Ultra", "adaptive" to "Adaptive", "enabled" to "Enabled", "disabled" to "Disabled", "off" to "Off", "auto" to "Auto",
     )
     fun label(id: String) = LABELS[id] ?: id
 
@@ -111,6 +111,16 @@ object ReasoningLevels {
     fun of(p: ProviderConfig, model: String, catalog: Map<String, ModelReasoning>): ModelReasoning? {
         val decl = p.limits[model]?.reasoning
         val known = catalog[key(p.id, model)]
+        // WorkBuddy synthetic providers: the engine family table knows nothing
+        // about plugin models, so the tiers the plugin reports (carried in
+        // modelMeta at sync time) are the selector.
+        val meta = p.modelMeta[model]
+        if (p.preset == "workbuddy" && meta != null && meta.efforts.isNotEmpty()) {
+            return ModelReasoning(
+                meta.efforts.distinct().map { ReasoningLevel(it, label(it)) },
+                default = meta.defaultEffort?.takeIf { d -> d in meta.efforts },
+            )
+        }
         return when {
             known != null && known.decl == decl -> known
             decl != null -> decl.reasoning()

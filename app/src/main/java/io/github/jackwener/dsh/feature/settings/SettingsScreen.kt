@@ -694,14 +694,22 @@ private fun WorkBuddySection(vm: SettingsViewModel) {
             if (answer != null && str(answer, "error") == null) {
                 val models = arr(answer, "models").mapNotNull { str(it, "id") }
                 // Display metadata rides along so the composer menu matches this page's rows.
+                val offIds = (answer["offModelIds"] as? kotlinx.serialization.json.JsonArray)
+                    ?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }?.toSet() ?: emptySet()
                 val meta = arr(answer, "models").mapNotNull { m ->
                     val id = str(m, "id") ?: return@mapNotNull null
                     val badge = obj(m["badge"])
+                    val reasoning = obj(m["reasoning"])
+                    val supported = (reasoning?.get("supportedEfforts") as? kotlinx.serialization.json.JsonArray)
+                        ?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.content } ?: emptyList()
+                    val canOff = str(reasoning, "canDisableThinking") == "true" || id in offIds
                     id to io.github.jackwener.dsh.core.provider.ModelDisplayMeta(
                         name = str(m, "name")?.takeIf { it.isNotEmpty() } ?: id,
                         multiplier = num(m, "creditMultiplier"),
                         badgeLabel = str(badge, "label"),
                         badgeColor = str(badge, "color"),
+                        efforts = (if (canOff && "off" !in supported) listOf("off") else emptyList()) + supported,
+                        defaultEffort = str(reasoning, "defaultEffort"),
                     )
                 }.toMap()
                 // enabledModelIds = the models the user ticked to show (empty = all).
