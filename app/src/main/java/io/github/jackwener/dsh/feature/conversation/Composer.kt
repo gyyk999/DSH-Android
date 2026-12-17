@@ -86,6 +86,9 @@ import io.github.jackwener.dsh.core.designsystem.IconBtn
 import io.github.jackwener.dsh.core.designsystem.MenuDivider
 import io.github.jackwener.dsh.core.designsystem.MenuItem
 import io.github.jackwener.dsh.core.designsystem.MenuSectionTitle
+import io.github.jackwener.dsh.core.designsystem.ModelBadgeChip
+import io.github.jackwener.dsh.core.designsystem.ModelBrandIcon
+import io.github.jackwener.dsh.core.designsystem.formatMultiplier
 import io.github.jackwener.dsh.core.designsystem.Radius
 import io.github.jackwener.dsh.core.designsystem.RiskConfirmDialog
 import io.github.jackwener.dsh.core.designsystem.elevated
@@ -364,11 +367,11 @@ fun Composer(
                 val reasoningMenu = if (model.isDeepSeek) null else ReasoningLevels.menu(reasoning, reasoningChoice, defaultLabel)
                 val effortLabel = if (model.isDeepSeek) effort.label
                     else reasoning?.let { r -> r.level(ReasoningLevels.effective(r, reasoningChoice) ?: r.default)?.name }.orEmpty()
-                val modelDesc = stringResource(R.string.model_chip_desc, modelLabel(model.model), effortLabel)
+                val modelDesc = stringResource(R.string.model_chip_desc, model.label, effortLabel)
                 Row(Modifier.heightIn(min = 28.dp).widthIn(max = 200.dp).clip(Radius.sm).pressable({ if (settled()) modelOpen = true }, Radius.sm)
                     .semantics(mergeDescendants = true) { contentDescription = modelDesc }.padding(start = 6.dp, end = 2.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    Text(modelLabel(model.model).removePrefix("DeepSeek-"), Modifier.weight(1f, fill = false), style = DshType.xs13m, color = c.labelSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(model.label.removePrefix("DeepSeek-"), Modifier.weight(1f, fill = false), style = DshType.xs13m, color = c.labelSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (effortLabel.isNotEmpty()) {
                         Spacer(Modifier.width(4.dp))
                         Text(effortLabel, style = DshType.xs13m, color = c.labelCaption, maxLines = 1)
@@ -383,13 +386,19 @@ fun Composer(
                         placeholder = stringResource(R.string.search_models), minHeight = 34.dp)
                     val q = if (searchable) modelQuery else ""
                     val deepseek = Models.filter { (id, label) -> ModelSearch.matches(q, id, label, "DeepSeek") }
-                    val shown = listed.map { p -> p to p.models.filter { m -> ModelSearch.matches(q, m, p.name) } }.filter { it.second.isNotEmpty() }
+                    val shown = listed.map { p -> p to p.models.filter { m -> ModelSearch.matches(q, m, p.displayName(m), p.name) } }.filter { it.second.isNotEmpty() }
                     if (deepseek.isNotEmpty()) MenuSectionTitle("DeepSeek")
-                    deepseek.forEach { (id, label) -> MenuItem(label, { modelOpen = false; onModel("", id) }, R.drawable.dsw_data_outline, selected = model.isDeepSeek && id == model.model) }
+                    deepseek.forEach { (id, label) ->
+                        ModelMenuRow(id, label, null, null, null, model.isDeepSeek && id == model.model) { modelOpen = false; onModel("", id) }
+                    }
                     shown.forEachIndexed { i, (p, models) ->
                         if (deepseek.isNotEmpty() || i > 0) MenuDivider()
                         MenuSectionTitle(p.name)
-                        models.forEach { m -> MenuItem(m, { modelOpen = false; onModel(p.id, m) }, R.drawable.dsw_data_outline, selected = model.provider?.id == p.id && model.model == m) }
+                        models.forEach { m ->
+                            val meta = p.modelMeta[m]
+                            ModelMenuRow(m, p.displayName(m), meta?.badgeLabel, meta?.badgeColor, meta?.multiplier,
+                                model.provider?.id == p.id && model.model == m) { modelOpen = false; onModel(p.id, m) }
+                        }
                     }
                     if (deepseek.isEmpty() && shown.isEmpty()) MenuItem(stringResource(R.string.search_models_none), {}, enabled = false)
                     if (model.isDeepSeek) {
@@ -661,3 +670,35 @@ fun Modifier.ignoreTapsUntil(settled: () -> Boolean): Modifier = pointerInput(Un
 
 /** The draft of [sessionId] outside composition (e.g. the quick panel filling in shared content). */
 fun draftFor(sessionId: String): ComposerState = Drafts.of(sessionId)
+
+/**
+ * One model row in the composer menu: brand icon + display name + promo badge +
+ * credit multiplier + selected check — the same layout as the WorkBuddy settings
+ * page (WorkBuddyModelsUi), fed by ProviderConfig.modelMeta.
+ */
+@Composable
+private fun ModelMenuRow(
+    id: String,
+    name: String,
+    badgeLabel: String?,
+    badgeColor: String?,
+    multiplier: Double?,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val c = Dsh.colors
+    Row(
+        Modifier.widthIn(min = 264.dp, max = 340.dp).heightIn(min = 44.dp)
+            .pressable(onClick, Radius.md).padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        ModelBrandIcon(id, name, size = 26.dp)
+        Text(name, Modifier.weight(1f, fill = false), style = DshType.base16m, color = c.labelPrimary,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (badgeLabel != null) ModelBadgeChip(badgeLabel, badgeColor)
+        if (multiplier != null) Text(formatMultiplier(multiplier), style = DshType.s14, color = c.labelTertiary, maxLines = 1)
+        Spacer(Modifier.weight(1f))
+        if (selected) DIcon(R.drawable.dsw_check_outline, size = 16.dp, tint = c.success)
+    }
+}

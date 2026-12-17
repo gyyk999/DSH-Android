@@ -31,6 +31,12 @@ jobs:
           JNI_DIR: ${{ github.workspace }}/toolchains/out/jniLibs
           GH_TOKEN: ${{ github.token }}
         run: native/prebuilt.sh fetch
+      # A SyntaxError in a plugin package silently unregisters its whole SDK
+      # surface at runtime (WorkBuddy login, 2026-12-17); fail the build instead.
+      - name: Check plugin JS syntax + account registration
+        run: |
+          for f in js/packages/*/*.js; do node --check "$f"; done
+          node --test js/test/plugin-account.test.mjs
       - name: Build engine
         env:
           OUT_DIR: ${{ github.workspace }}/toolchains/out/engine

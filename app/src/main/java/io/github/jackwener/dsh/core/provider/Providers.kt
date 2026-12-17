@@ -132,7 +132,15 @@ data class ProviderConfig(
     val sessionHeader: String? = null,
     /** Wire protocol: [API_CHAT] (default) or [API_RESPONSES] (#59); anything else reads as [API_CHAT]. */
     val api: String = API_CHAT,
+    /**
+     * Display metadata per model id (name / credit multiplier / promo badge), mirrored from the
+     * WorkBuddy plugin roster so the composer menu renders the same row as the WorkBuddy page.
+     * Display only: never sent to the engine.
+     */
+    val modelMeta: Map<String, ModelDisplayMeta> = emptyMap(),
 ) {
+    /** The name menus show for [model]: its display name when known, else the raw id. */
+    fun displayName(model: String): String = modelMeta[model]?.name?.takeIf { it.isNotBlank() } ?: model
     /** The engine's `interfaceType` for this route. */
     val interfaceType: String get() = if (api == API_RESPONSES) API_RESPONSES else API_CHAT
     /** `apiKeyEnv` the engine resolves per request; set in the `:engine` environment only. */
@@ -143,6 +151,15 @@ data class ProviderConfig(
     /** Engine environment variable a secret header's value travels in (`headerEnv` in the patch layer). */
     fun headerEnv(header: String) = headerEnvOf(id, header)
 }
+
+/** Display-only model metadata (WorkBuddy roster: 展示名 / 积分倍率 / 促销标签). */
+@Serializable
+data class ModelDisplayMeta(
+    val name: String = "",
+    val multiplier: Double? = null,
+    val badgeLabel: String? = null,
+    val badgeColor: String? = null,
+)
 
 /** One extra request header. [value] is empty for a [secret] one (the value lives in SecretStore). */
 @Serializable
@@ -329,6 +346,9 @@ fun ProviderConfig.acceptsImages(model: String): Boolean = ModelVision.resolve(m
 /** What the composer / engine route resolves to. `provider == null` is DeepSeek. */
 data class ModelChoice(val provider: ProviderConfig?, val model: String) {
     val isDeepSeek get() = provider == null
+    /** Display name for chips/menus (DeepSeek label, provider display name, else the id). */
+    val label: String get() = provider?.displayName(model)
+        ?: DEEPSEEK_MODELS.firstOrNull { it.first == model }?.second ?: model
     /** Third-party limits; null for DeepSeek. */
     val limits: EffectiveLimits? get() = provider?.limitsOf(model)
     val contextWindow get() = limits?.contextWindow ?: DEEPSEEK_CONTEXT

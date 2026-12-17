@@ -22,6 +22,7 @@ DeepSeek Harness (dsh) **0.2.1-rc.5**, installed unmodified from npm and customi
 | `scripts/make-zip.py` | deterministic zip (sorted, fixed mtimes, rejects symlinks) |
 | `scripts/bench-cold-start.mjs` | host cold-start benchmark (spawn → `initialize`) |
 | `scripts/measure-prompt.mjs` | first-request size per session mode ("Hi"): system sections and tools by group, through a capture server on `DEEPSEEK_BASE_URL`; `--live` forwards to DeepSeek and adds provider token counts. Input: the app's `capability/list` (`DSH_CAPABILITY_DUMP=<file> ./gradlew testDebugUnitTest --tests '*CapabilityListTest*'`) |
+| `test/plugin-account.test.mjs` | plugin-account loads (SyntaxError guard) and registers account/* + workbuddy/* SDK methods with no deepseekAccount service; state stream on service arrival: `node --test js/test/plugin-account.test.mjs` |
 | `test/hardline.test.mjs` | hardline unit tests: `node --test js/test/hardline.test.mjs` |
 | `test/prompt.test.mjs` | system prompt section tests: `node --test js/test/prompt.test.mjs` |
 | `test/mode.test.mjs` | plugin-mode unit tests (categories, payload validation, restriction / guard / record on a fake context; deferred tools: catalog, `load_tools`, loaded set across subagents and resume, stable prompt): `node --test js/test/mode.test.mjs` |

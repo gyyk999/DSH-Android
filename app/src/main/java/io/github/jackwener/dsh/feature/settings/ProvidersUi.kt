@@ -45,6 +45,9 @@ import io.github.jackwener.dsh.core.designsystem.DshType
 import io.github.jackwener.dsh.core.designsystem.FilterPill
 import io.github.jackwener.dsh.core.designsystem.Fmt
 import io.github.jackwener.dsh.core.designsystem.IconBtn
+import io.github.jackwener.dsh.core.designsystem.ModelBadgeChip
+import io.github.jackwener.dsh.core.designsystem.ModelBrandIcon
+import io.github.jackwener.dsh.core.designsystem.formatMultiplier
 import io.github.jackwener.dsh.core.designsystem.Radius
 import io.github.jackwener.dsh.core.designsystem.Segmented
 import io.github.jackwener.dsh.core.designsystem.SettingsCard
@@ -169,16 +172,20 @@ fun DefaultModelCard(vm: SettingsViewModel) {
         val deepseek = DEEPSEEK_MODELS.filter { (id, label) -> ModelSearch.matches(q, id, label, "DeepSeek") || (choice.isDeepSeek && choice.model == id) }
         deepseek.forEachIndexed { i, (id, label) ->
             SettingsRow(label, stringResource(if (id == "deepseek-flash") R.string.model_flash_desc else R.string.model_pro_desc),
-                onClick = { vm.setModel("", id) }, divider = i > 0,
+                onClick = { vm.setModel("", id) }, divider = i > 0, leading = { ModelBrandIcon(id, label) },
                 trailing = { if (choice.isDeepSeek && choice.model == id) DIcon(R.drawable.dsw_check_outline, size = 16.dp, tint = c.labelPrimary) })
         }
         val check by vm.modelCheck.collectAsStateWithLifecycle()
         enabled.forEach { p ->
-            p.models.filter { m -> ModelSearch.matches(q, m, p.name) || (choice.provider?.id == p.id && choice.model == m) }.forEach { m ->
+            p.models.filter { m -> ModelSearch.matches(q, m, p.displayName(m), p.name) || (choice.provider?.id == p.id && choice.model == m) }.forEach { m ->
                 val mine = check?.takeIf { it.provider == p.id && it.model == m }
+                val meta = p.modelMeta[m]
                 // Picking an untested model tests it first (ModelVerify.kt); a verified one switches at once.
-                SettingsRow(m, p.name, onClick = { vm.checkModel(p, m, select = true) },
+                SettingsRow(p.displayName(m), p.name, onClick = { vm.checkModel(p, m, select = true) },
+                    leading = { ModelBrandIcon(m, p.displayName(m)) },
                     trailing = {
+                        if (meta?.badgeLabel != null) ModelBadgeChip(meta.badgeLabel, meta.badgeColor)
+                        if (meta?.multiplier != null) Text(formatMultiplier(meta.multiplier), style = DshType.s14, color = c.labelTertiary)
                         if (mine?.busy == true) Spinner(14.dp)
                         else if (choice.provider?.id == p.id && choice.model == m) DIcon(R.drawable.dsw_check_outline, size = 16.dp, tint = c.labelPrimary)
                     })

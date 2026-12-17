@@ -31,7 +31,15 @@ import { isRunningAccountTask } from '@deepseek-ai/dsh-deepseek-account'
 import { createLoopbackServer } from './loopback.js'
 
 export const name = 'android-account'
-export const inject = ['deepseekAccount']
+// No hard `inject` on deepseekAccount: gating apply() on it meant the whole
+// account + WorkBuddy SDK surface vanished (`unknown … SDK runtime method:
+// workbuddy/oauth/start`) whenever the account provider fiber was pending or
+// failed — e.g. after a newer engine build migrated the shared profile data
+// and the provider came up slow or not at all, while loader.await() in the
+// SDK server had already settled. WorkBuddy methods never needed the account
+// service (only the loopback server), and account methods resolve it lazily
+// per call, so registration is unconditional and immediate.
+export const inject = []
 
 function log(level, message) {
   process.stderr.write(`[android-account] ${level === 'info' ? '' : level + ': '}${message}\n`)
@@ -66,7 +74,11 @@ export function viewOf(state) {
 }
 
 export function apply(ctx, config = {}) {
-  const account = () => ctx.deepseekAccount
+  const account = () => {
+    const svc = ctx.get('deepseekAccount')
+    if (!svc) throw new Error('DeepSeek account service is not available yet (deepseek-account provider not running)')
+    return svc
+  }
   const locale = () => str(config.locale) ?? process.env.DSH_ANDROID_LOCALE ?? 'en'
   const notify = (method, params = {}) => ctx.emit('sdk-extensions/notify', method, params)
 
@@ -135,12 +147,12 @@ export function apply(ctx, config = {}) {
     if (res.status === 404) return { error: 'plugin-not-installed' }
     return body
   }
-  async function workbuddyRoute(method, path, params, body) {
+  async function workbuddyRoute(method, path, params, payload) {
     const region = params?.region === 'global' ? 'global' : 'cn'
     const origin = await loopback.listen()
     const res = await fetch(`${origin}${path}?region=${region}`, {
       method,
-      ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+      ...(payload === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) }),
     })
     const text = await res.text()
     let body
@@ -228,16 +240,22 @@ export function apply(ctx, config = {}) {
   }
   const extensions = { resolve: method => methods.get(method), methods: () => [...methods.keys()] }
   ctx.provide('sdkExtensions', extensions)
+  // Same bail channel plugin-guard/plugin-mode/plugin-extensions use, so the
+  // methods resolve even if another plugin ever provides `sdkExtensions`.
+  ctx.on('sdk-extensions/resolve', method => methods.get(method))
 
   // ── 3. notifications ──────────────────────────────────────────────────────
   ctx.on('deepseek-account/session-expired', () => notify('account.session-expired'))
   ctx.on('deepseek-account/signed-out', () => notify('account.signed-out'))
   ctx.on('deepseek-account/model-sign-in-required', () => notify('account.model-sign-in-required'))
-  ctx.effect(() => {
+  // The state stream starts whenever the account service appears (it may lag
+  // this plugin now that apply() is not gated on it) and restarts if the
+  // provider fiber is replaced.
+  ctx.inject(['deepseekAccount'], (child) => {
     const lifetime = new AbortController()
     ;(async () => {
-      for await (const state of account().watch(lifetime.signal)) notify('account.changed', { view: viewOf(state) })
+      for await (const state of child.deepseekAccount.watch(lifetime.signal)) notify('account.changed', { view: viewOf(state) })
     })().catch(error => { if (!lifetime.signal.aborted) log('warn', `account stream ended: ${error?.message ?? error}`) })
-    return () => lifetime.abort()
-  }, 'android-account: state stream')
+    child.effect(() => () => lifetime.abort(), 'android-account: state stream')
+  })
 }

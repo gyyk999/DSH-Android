@@ -693,11 +693,22 @@ private fun WorkBuddySection(vm: SettingsViewModel) {
             doc = answer
             if (answer != null && str(answer, "error") == null) {
                 val models = arr(answer, "models").mapNotNull { str(it, "id") }
+                // Display metadata rides along so the composer menu matches this page's rows.
+                val meta = arr(answer, "models").mapNotNull { m ->
+                    val id = str(m, "id") ?: return@mapNotNull null
+                    val badge = obj(m["badge"])
+                    id to io.github.jackwener.dsh.core.provider.ModelDisplayMeta(
+                        name = str(m, "name")?.takeIf { it.isNotEmpty() } ?: id,
+                        multiplier = num(m, "creditMultiplier"),
+                        badgeLabel = str(badge, "label"),
+                        badgeColor = str(badge, "color"),
+                    )
+                }.toMap()
                 // enabledModelIds = the models the user ticked to show (empty = all).
                 // (offModelIds is unrelated: models offering an "off" thinking tier.)
                 val enabled = (answer["enabledModelIds"] as? kotlinx.serialization.json.JsonArray)
                     ?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }?.toSet() ?: emptySet()
-                vm.syncWorkBuddyProvider(region, if (str(answer, "status") == "signed-in") models.filter { enabled.isEmpty() || it in enabled } else emptyList())
+                vm.syncWorkBuddyProvider(region, if (str(answer, "status") == "signed-in") models.filter { enabled.isEmpty() || it in enabled } else emptyList(), meta)
             }
         } catch (e: Exception) {
             status = context.getString(R.string.wb_error, e.message ?: e.javaClass.simpleName)

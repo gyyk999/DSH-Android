@@ -41,6 +41,27 @@ class ProvidersTest {
         assertEquals("HTTP 404", fetchModelsResolving("https://h", null, gone).exceptionOrNull()?.message)
     }
 
+    @Test fun modelDisplayMetaDrivesMenuLabelsAndSurvivesSettingsJson() {
+        // WorkBuddy roster mirror: display name / multiplier / badge persist in
+        // settings so the composer menu matches the WorkBuddy page after restart.
+        val wb = ProviderConfig("workbuddy", "workbuddy", "WorkBuddy 国内版", "", listOf("hy4flash-free", "glm-5.4"),
+            modelMeta = mapOf(
+                "hy4flash-free" to ModelDisplayMeta("混元 Hy4 Flash", 0.0, "限时免费", "#E5484D"),
+                "glm-5.4" to ModelDisplayMeta("GLM-5.4", 1.5),
+            ))
+        assertEquals("混元 Hy4 Flash", wb.displayName("hy4flash-free"))
+        assertEquals("unknown-id", wb.displayName("unknown-id"))
+        assertEquals("GLM-5.4", ModelChoice(wb, "glm-5.4").label)
+        assertEquals("DeepSeek-V4.1-Flash", ModelChoice(null, "deepseek-flash").label)
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; encodeDefaults = true }
+        val back = json.decodeFromString(ProviderConfig.serializer(), json.encodeToString(ProviderConfig.serializer(), wb))
+        assertEquals(wb.modelMeta, back.modelMeta)
+        // Settings written before modelMeta existed still decode (empty meta).
+        val old = json.decodeFromString(ProviderConfig.serializer(),
+            """{"id":"kimi","preset":"kimi","name":"Kimi","baseUrl":"https://api.moonshot.cn/v1","models":["kimi-k3"]}""")
+        assertEquals(emptyMap<String, ModelDisplayMeta>(), old.modelMeta)
+    }
+
     @Test fun keyEnvIsAValidCredentialRef() {
         assertEquals("DSH_ANDROID_KEY_KIMI_2", keyEnvOf("kimi-2"))
         assertTrue(Regex("^[A-Z_][A-Z0-9_]*$").matches(keyEnvOf("custom-12")))

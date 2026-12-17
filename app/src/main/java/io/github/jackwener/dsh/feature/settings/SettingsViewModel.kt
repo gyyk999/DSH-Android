@@ -74,28 +74,43 @@ class SettingsViewModel @Inject constructor(
     val engineState: StateFlow<EngineState> = engine.state
     val doctor = MutableStateFlow<List<DoctorCheck>>(emptyList())
 
+    /**
+     * One WorkBuddy SDK call. `unknown … SDK runtime method` means the running engine never
+     * registered plugin-account's methods (stale engine process, or its account service was
+     * still pending when the loader settled): restart the engine once and retry, so a login
+     * tap self-heals instead of surfacing the raw protocol error.
+     */
+    private suspend fun workbuddyRequest(method: String, params: kotlinx.serialization.json.JsonObject): kotlinx.serialization.json.JsonElement =
+        try {
+            engine.control().request(method, params)
+        } catch (e: Exception) {
+            if (e.message?.contains("unknown DeepSeek Harness SDK runtime method") != true) throw e
+            sessions.restartEngine()
+            engine.control().request(method, params)
+        }
+
     /** WorkBuddy plugin QR sign-in, proxied by the engine to the plugin's loopback route. */
     suspend fun workbuddyOAuth(action: String, region: String, loginId: String? = null): kotlinx.serialization.json.JsonElement =
-        engine.control().request("workbuddy/oauth/$action", kotlinx.serialization.json.buildJsonObject {
+        workbuddyRequest("workbuddy/oauth/$action", kotlinx.serialization.json.buildJsonObject {
             put("region", kotlinx.serialization.json.JsonPrimitive(region))
             if (loginId != null) put("loginId", kotlinx.serialization.json.JsonPrimitive(loginId))
         })
     /** WorkBuddy plugin status (account/credits/check-in/models), proxied to its usage route. */
     suspend fun workbuddyStatus(region: String): kotlinx.serialization.json.JsonElement =
-        engine.control().request("workbuddy/status", kotlinx.serialization.json.buildJsonObject {
+        workbuddyRequest("workbuddy/status", kotlinx.serialization.json.buildJsonObject {
             put("region", kotlinx.serialization.json.JsonPrimitive(region))
         })
     suspend fun workbuddyCheckin(region: String): kotlinx.serialization.json.JsonElement =
-        engine.control().request("workbuddy/checkin", kotlinx.serialization.json.buildJsonObject {
+        workbuddyRequest("workbuddy/checkin", kotlinx.serialization.json.buildJsonObject {
             put("region", kotlinx.serialization.json.JsonPrimitive(region))
         })
     suspend fun workbuddyRefreshModels(region: String): kotlinx.serialization.json.JsonElement =
-        engine.control().request("workbuddy/models/refresh", kotlinx.serialization.json.buildJsonObject {
+        workbuddyRequest("workbuddy/models/refresh", kotlinx.serialization.json.buildJsonObject {
             put("region", kotlinx.serialization.json.JsonPrimitive(region))
         })
     /** Save WorkBuddy region settings (model visibility / thinking tiers / context budgets) via the plugin's Host endpoint. */
     suspend fun workbuddySave(region: String, value: kotlinx.serialization.json.JsonObject): kotlinx.serialization.json.JsonElement =
-        engine.control().request("workbuddy/save", kotlinx.serialization.json.buildJsonObject {
+        workbuddyRequest("workbuddy/save", kotlinx.serialization.json.buildJsonObject {
             put("region", kotlinx.serialization.json.JsonPrimitive(region))
             put("value", value)
         })
@@ -107,13 +122,18 @@ class SettingsViewModel @Inject constructor(
      * plugin's own provider registration is never overwritten. Models are marked
      * verified so picking one does not run the third-party connection probe.
      */
-    suspend fun syncWorkBuddyProvider(region: String, models: List<String>) {
+    suspend fun syncWorkBuddyProvider(
+        region: String,
+        models: List<String>,
+        meta: Map<String, io.github.jackwener.dsh.core.provider.ModelDisplayMeta> = emptyMap(),
+    ) {
         val id = if (region == "global") "workbuddy-global" else "workbuddy"
         if (models.isEmpty()) { repo.deleteProvider(id); return }
         repo.saveProvider(ProviderConfig(
             id = id, preset = "workbuddy",
             name = if (region == "global") "WorkBuddy 国际版" else "WorkBuddy 国内版",
             baseUrl = "", models = models, enabled = true, verified = models,
+            modelMeta = meta.filterKeys { it in models },
         ))
     }
     val keyStatus = MutableStateFlow<String?>(null)
