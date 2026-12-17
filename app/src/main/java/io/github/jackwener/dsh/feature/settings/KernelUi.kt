@@ -82,19 +82,19 @@ fun KernelSection(vm: SettingsViewModel) {
     val active = slots.firstOrNull { it.id == activeId }
     val latest = releases?.firstOrNull()
     val upToDate = latest != null && active != null &&
-        KernelManager.compareVersions(latest.version, active.version) <= 0
+        KernelManager.compareVersions(KernelManager.displayVersion(latest.version), active.version) <= 0
 
     Spacer(Modifier.height(8.dp))
     SettingsCard {
         SettingsRow(
             stringResource(R.string.kernel_current),
-            active?.let { it.version + if (it.bundled) " · " + stringResource(R.string.kernel_bundled) else "" },
+            active?.let { KernelManager.displayVersion(it.version) + if (it.bundled) " · " + stringResource(R.string.kernel_bundled) else "" },
             divider = false,
             trailing = {
                 when {
                     busy != null -> Tag(busy!!, Tone.Info)
                     upToDate -> Tag(stringResource(R.string.kernel_up_to_date), Tone.Success)
-                    latest != null -> Tag(stringResource(R.string.kernel_latest, latest.version), Tone.Info)
+                    latest != null -> Tag(stringResource(R.string.kernel_latest, KernelManager.displayVersion(latest.version)), Tone.Info)
                 }
             },
         )
@@ -104,7 +104,7 @@ fun KernelSection(vm: SettingsViewModel) {
                     check(manual = true)
                     if (releases.isNullOrEmpty()) context.getString(R.string.kernel_no_releases)
                     else if (upToDate) context.getString(R.string.kernel_up_to_date)
-                    else context.getString(R.string.kernel_latest, releases!!.first().version)
+                    else context.getString(R.string.kernel_latest, KernelManager.displayVersion(releases!!.first().version))
                 }
             }, variant = BtnVariant.Outline, size = BtnSize.Sm, enabled = busy == null)
         }
@@ -115,15 +115,15 @@ fun KernelSection(vm: SettingsViewModel) {
     }
 
     // One merged list: installed first by version, then downloadable-only.
-    val installedVersions = slots.map { it.version }.toSet()
-    val downloadable = releases.orEmpty().filter { it.version !in installedVersions }
+    val installedVersions = slots.map { KernelManager.displayVersion(it.version) }.toSet()
+    val downloadable = releases.orEmpty().filter { KernelManager.displayVersion(it.version) !in installedVersions }
     SettingsGroupTitle(stringResource(R.string.kernel_versions))
     SettingsCard {
         val sortedSlots = slots.sortedWith { a, b -> KernelManager.compareVersions(b.version, a.version) }
         sortedSlots.forEachIndexed { i, slot ->
             val isActive = slot.id == activeId
             SettingsRow(
-                slot.version,
+                KernelManager.displayVersion(slot.version),
                 listOfNotNull(
                     if (slot.bundled) stringResource(R.string.kernel_bundled) else stringResource(R.string.kernel_installed_tag),
                     if (slot.sizeBytes > 0) android.text.format.Formatter.formatShortFileSize(context, slot.sizeBytes) else null,
@@ -137,13 +137,13 @@ fun KernelSection(vm: SettingsViewModel) {
                             DButton(stringResource(R.string.kernel_switch), {
                                 run(context.getString(R.string.kernel_switching)) {
                                     vm.kernelSwitch(slot.id)
-                                    context.getString(R.string.kernel_switched, slot.version)
+                                    context.getString(R.string.kernel_switched, KernelManager.displayVersion(slot.version))
                                 }
                             }, size = BtnSize.Sm, enabled = busy == null && slot.compatible)
                             if (!slot.bundled) DButton(stringResource(R.string.delete), {
                                 run(context.getString(R.string.kernel_deleting)) {
                                     vm.kernelDelete(slot.id)
-                                    context.getString(R.string.kernel_deleted, slot.version)
+                                    context.getString(R.string.kernel_deleted, KernelManager.displayVersion(slot.version))
                                 }
                             }, variant = BtnVariant.Danger, size = BtnSize.Sm, enabled = busy == null)
                         }
@@ -153,7 +153,7 @@ fun KernelSection(vm: SettingsViewModel) {
         }
         downloadable.forEachIndexed { i, release ->
             SettingsRow(
-                release.version,
+                KernelManager.displayVersion(release.version),
                 android.text.format.Formatter.formatShortFileSize(context, release.sizeBytes),
                 divider = sortedSlots.isNotEmpty() || i > 0,
                 trailing = {
@@ -163,7 +163,7 @@ fun KernelSection(vm: SettingsViewModel) {
                                 if (total > 0) busy = context.getString(
                                     R.string.kernel_downloading_pct, (done * 100 / total).toInt())
                             }
-                            context.getString(R.string.kernel_downloaded, slot.version)
+                            context.getString(R.string.kernel_downloaded, KernelManager.displayVersion(slot.version))
                         }
                     }, size = BtnSize.Sm, enabled = busy == null)
                 },

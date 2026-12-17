@@ -154,14 +154,42 @@ object KernelManager {
         )
     }
 
-    /** Bundled first, then downloaded newest-first. */
+    /**
+     * The version as users see it: "0.3.0-rc.3", never the build-hash suffix
+     * ("0.3.0-rc.3-acb0bbc580a"). The hash only distinguishes engine builds
+     * internally (slot ids, release tags); two builds of one version are
+     * ONE kernel in the UI and in the slot list.
+     */
+    fun displayVersion(version: String): String =
+        version.replace(Regex("-[a-z][0-9a-f]{8,}$"), "")
+
+    /** One slot per display version: active wins, then bundled, then newest. */
+    private fun dedupe(context: Context, slots: List<KernelSlot>): List<KernelSlot> {
+        val active = activeSlotId(context)
+        return slots.groupBy { displayVersion(it.version) }.values.map { group ->
+            group.firstOrNull { it.id == active }
+                ?: group.firstOrNull { it.bundled }
+                ?: group.maxByOrNull { it.installedAt }!!
+        }
+    }
+
+    /** Bundled first, then downloaded newest-first; one row per version. */
     fun listSlots(context: Context): List<KernelSlot> {
         val bundled = bundledSlot(context)
         val downloaded = slotsRoot(context).listFiles()
             ?.filter { it.isDirectory && it.name != bundled.id && !it.name.startsWith(".") }
             ?.mapNotNull { readMeta(context, it) }
             ?.sortedByDescending { it.installedAt } ?: emptyList()
-        return listOf(bundled) + downloaded
+        return dedupe(context, listOf(bundled) + downloaded)
+    }
+
+    /** Every slot on disk, duplicates included (for cleanup only). */
+    private fun allSlots(context: Context): List<KernelSlot> {
+        val bundled = bundledSlot(context)
+        val rest = slotsRoot(context).listFiles()
+            ?.filter { it.isDirectory && it.name != bundled.id && !it.name.startsWith(".") }
+            ?.mapNotNull { readMeta(context, it) } ?: emptyList()
+        return listOf(bundled) + rest
     }
 
     fun activeSlotId(context: Context): String =
@@ -178,10 +206,24 @@ object KernelManager {
         File(slotsRoot(context), slotId).deleteRecursively()
     }
 
-    /** Downloaded slots are never auto-deleted — the user switches/deletes them by hand.
-     *  Only the legacy pre-slot engine dir (a duplicate of the bundled slot) is cleaned. */
+    /**
+     * Downloaded slots are never auto-deleted — the user switches/deletes
+     * them by hand. Two cleanups only: the legacy pre-slot engine dir, and
+     * duplicate slots of the SAME version differing only by build hash
+     * (keeps the active/bundled/newest one; a deleted bundled slot simply
+     * re-unpacks from the APK when next selected). Trial/rollback slots of
+     * a pending switch are never touched.
+     */
     private fun prune(context: Context) {
         File(context.filesDir, "engine").deleteRecursively()
+        val all = allSlots(context)
+        val keep = dedupe(context, all).map { it.id }.toSet()
+        val pending = runCatching { pendingFile(context).readLines() }.getOrNull()
+            ?.map { it.trim() }?.toSet() ?: emptySet()
+        all.filter { it.id !in keep && it.id !in pending }.forEach {
+            Log.i(TAG, "merging duplicate kernel slot ${it.id} (${displayVersion(it.version)})")
+            File(slotsRoot(context), it.id).deleteRecursively()
+        }
     }
 
     // ---- install / switch ---------------------------------------------------
@@ -294,9 +336,13 @@ object KernelManager {
         return out
     }
 
-    /** Numeric version parts for ordering (0.3.0-rc.3-a… > 0.2.1-rc.5-a…), suffix ignored. */
-    private fun versionKey(version: String): List<Int> =
-        version.substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
+    /** Numeric version parts for ordering (0.3.0-rc.3 > 0.2.1-rc.5; a release
+     *  beats its rc's; the build-hash suffix is ignored). */
+    private fun versionKey(version: String): List<Int> {
+        val base = version.substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
+        val rc = Regex("-rc\.(\d+)").find(version)?.groupValues?.get(1)?.toIntOrNull()
+        return base + (rc ?: 999)
+    }
 
     // ---- download -----------------------------------------------------------
 
@@ -327,12 +373,14 @@ object KernelManager {
         }
         // Newest version first, not newest published: an old kernel published
         // later (the 0.2.1 mainline) must not read as "latest".
+        // One row per version: same-version builds differing only by hash
+        // collapse to the newest published.
         return out.sortedWith { a, b ->
             val (ka, kb) = versionKey(a.version) to versionKey(b.version)
             var cmp = 0
             for (i in 0 until maxOf(ka.size, kb.size)) { cmp = (kb.getOrElse(i) { 0 }).compareTo(ka.getOrElse(i) { 0 }); if (cmp != 0) break }
             if (cmp != 0) cmp else b.publishedAt.compareTo(a.publishedAt)
-        }
+        }.distinctBy { displayVersion(it.version) }
     }
 
     /**
