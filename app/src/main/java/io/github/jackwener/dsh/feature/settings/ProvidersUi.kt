@@ -55,6 +55,7 @@ import io.github.jackwener.dsh.core.designsystem.SettingsGroupTitle
 import io.github.jackwener.dsh.core.designsystem.SettingsRow
 import io.github.jackwener.dsh.core.designsystem.Spinner
 import io.github.jackwener.dsh.core.provider.CUSTOM
+import io.github.jackwener.dsh.feature.account.LocalAccount
 import io.github.jackwener.dsh.core.provider.DEEPSEEK_MODELS
 import io.github.jackwener.dsh.core.provider.EffectiveLimits
 import io.github.jackwener.dsh.core.provider.FetchedModels
@@ -163,6 +164,9 @@ fun DefaultModelCard(vm: SettingsViewModel) {
     val choice = s.choice
     SettingsGroupTitle(stringResource(R.string.set_default_model))
     val enabled = s.providers.filter { it.enabled && it.preset != "workbuddy" }
+    val account = LocalAccount.current
+    val deepSeekMeta = account?.deepSeekModels?.collectAsStateWithLifecycle()?.value ?: emptyMap()
+    androidx.compose.runtime.LaunchedEffect(Unit) { account?.refreshDeepSeekModels() }
     // A long list gets a search field (model id, display name, provider); the selected model stays listed.
     val searchable = ModelSearch.shown(DEEPSEEK_MODELS.size + enabled.sumOf { it.models.size })
     var query by remember { mutableStateOf("") }
@@ -171,9 +175,12 @@ fun DefaultModelCard(vm: SettingsViewModel) {
     SettingsCard {
         val deepseek = DEEPSEEK_MODELS.filter { (id, label) -> ModelSearch.matches(q, id, label, "DeepSeek") || (choice.isDeepSeek && choice.model == id) }
         deepseek.forEachIndexed { i, (id, label) ->
-            SettingsRow(label, stringResource(if (id == "deepseek-flash") R.string.model_flash_desc else R.string.model_pro_desc),
+            SettingsRow(label, deepSeekMeta[id]?.description ?: stringResource(if (id == "deepseek-flash") R.string.model_flash_desc else R.string.model_pro_desc),
                 onClick = { vm.setModel("", id) }, divider = i > 0, leading = { ModelBrandIcon(id, label) },
-                trailing = { if (choice.isDeepSeek && choice.model == id) DIcon(R.drawable.dsw_check_outline, size = 16.dp, tint = c.labelPrimary) })
+                trailing = {
+                    deepSeekMeta[id]?.badgeLabel?.let { ModelBadgeChip(it, null) }
+                    if (choice.isDeepSeek && choice.model == id) DIcon(R.drawable.dsw_check_outline, size = 16.dp, tint = c.labelPrimary)
+                })
         }
         val check by vm.modelCheck.collectAsStateWithLifecycle()
         enabled.forEach { p ->

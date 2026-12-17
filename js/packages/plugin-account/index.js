@@ -23,6 +23,7 @@
 //   account/sign-in/cancel {attemptId} → AccountView
 //   account/sign-out     {client?}   → AccountView
 //   account/tasks/running            → { running: boolean }
+//   deepseek/models                  → { models: [{id,name,description?,badge?}] }
 // Notifications (engine → app):
 //   account.changed {view}  account.session-expired {}  account.signed-out {}
 //   account.model-sign-in-required {}  account.callback {result}
@@ -121,6 +122,7 @@ export function apply(ctx, config = {}) {
     }],
     ['account/sign-out', async params => viewOf(await account().signOut(clientMetadata(params?.client, locale())))],
     ['account/tasks/running', () => ({ running: ctx.get('deepseekAccount')?.hasRunningAccountTasks?.() ?? false })],
+    ['deepseek/models', () => deepseekModels()],
     // WorkBuddy plugin sign-in bridge: the plugin registers its OAuth route on
     // this same loopback webServer, but its settings card is web-only, so the
     // phone has no entry. Proxy start/poll through the SDK channel; the plugin
@@ -132,6 +134,41 @@ export function apply(ctx, config = {}) {
     ['workbuddy/models/refresh', params => workbuddyRoute('POST', '/plugins/dsh-connect-workbuddy/models/refresh', params)],
     ['workbuddy/save', params => workbuddySave(params)],
   ])
+
+  // DeepSeek's own catalog (account route first, then the API-key route):
+  // the /models listing carries the snapshot badge (e.g. "1214") and
+  // description the desktop selector shows. The phone UI hardcoded the two
+  // model names and never read this catalog, so a new snapshot never showed.
+  async function deepseekModels() {
+    const llm = ctx.get('llm')
+    if (!llm?.listModels) return { models: [] }
+    const badgeLabel = (badge) => {
+      const text = badge?.text
+      if (typeof text === 'string') return text
+      if (text && typeof text === 'object') return text['zh-cn'] ?? text.zh ?? text.en ?? Object.values(text)[0]
+      return undefined
+    }
+    const byId = new Map()
+    for (const route of ['deepseek-account', 'deepseek-official']) {
+      let listed
+      try { listed = await llm.listModels(route) } catch (error) {
+        log('warn', `deepseek catalog ${route} failed: ${error?.code ?? error?.message ?? error}`)
+        continue
+      }
+      for (const m of listed ?? []) {
+        if (!m?.id || byId.has(m.id)) continue
+        const label = badgeLabel(m.badge)
+        byId.set(m.id, {
+          id: m.id,
+          name: m.name ?? m.id,
+          ...(m.description ? { description: m.description } : {}),
+          ...(label ? { badge: { label, tone: m.badge?.tone ?? 'neutral' } } : {}),
+        })
+      }
+      if (byId.size > 0) break
+    }
+    return { models: [...byId.values()] }
+  }
   async function workbuddyOAuth(action, params) {
     const region = params?.region === 'global' ? 'global' : 'cn'
     const origin = await loopback.listen()

@@ -78,6 +78,9 @@ data class AccountUi(
     companion object { const val PLATFORM = "https://platform.deepseek.com" }
 }
 
+/** One DeepSeek catalog entry from the engine's /models listing (snapshot badge e.g. "1214"). */
+data class DeepSeekModelMeta(val id: String, val name: String?, val description: String?, val badgeLabel: String?)
+
 sealed interface AccountNotice {
     /** dsh `deepseek-account/session-expired`: Platform rejected the stored login. */
     data object SessionExpired : AccountNotice

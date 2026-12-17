@@ -7,6 +7,7 @@ import android.util.Log
 import dagger.Lazy
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.github.jackwener.dsh.core.engine.EngineManager
+import io.github.jackwener.dsh.core.session.a
 import io.github.jackwener.dsh.core.session.o
 import io.github.jackwener.dsh.core.session.s
 import kotlinx.coroutines.CoroutineScope
@@ -88,6 +89,11 @@ class AccountRepository @Inject constructor(
     /** The user chose 用浏览器登录: this process's attempts open in the browser, not the in-app screen. */
     @Volatile var useBrowser: Boolean = false
         internal set
+
+    /** DeepSeek catalog metadata by model id (badge/description), cached across restarts. */
+    private val _deepSeekModels = MutableStateFlow(readDeepSeekModelsCache())
+    val deepSeekModels: StateFlow<Map<String, DeepSeekModelMeta>> = _deepSeekModels.asStateFlow()
+    @Volatile private var deepSeekModelsAt = 0L
 
     private val _avatar = MutableStateFlow(loadAvatar())
     val avatar: StateFlow<Bitmap?> = _avatar.asStateFlow()
@@ -222,6 +228,7 @@ class AccountRepository @Inject constructor(
 
     /** dsh `refreshAccount`: re-read profile and balance (starts the engine if needed). */
     fun refresh() {
+        refreshDeepSeekModels()
         if (!_state.value.signedIn) return
         scope.launch {
             if (!refreshLock.tryLock()) return@launch
@@ -240,6 +247,43 @@ class AccountRepository @Inject constructor(
             }
         }
     }
+
+    /**
+     * Re-read the DeepSeek model catalog (`deepseek/models`: the engine's /models listing,
+     * snapshot badge included). Throttled; failures keep the cached catalog. Called when the
+     * model menu / default-model card shows and on account refresh, so a new snapshot (1214)
+     * appears without an app update.
+     */
+    fun refreshDeepSeekModels(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && now - deepSeekModelsAt < 5 * 60_000) return
+        deepSeekModelsAt = now
+        scope.launch {
+            try {
+                val d = call("deepseek/models") as? JsonObject ?: return@launch
+                val models = d.a("models").orEmpty().mapNotNull { e ->
+                    val m = e as? JsonObject ?: return@mapNotNull null
+                    val id = m.s("id") ?: return@mapNotNull null
+                    DeepSeekModelMeta(id, m.s("name"), m.s("description"), m.o("badge")?.s("label"))
+                }
+                if (models.isEmpty()) return@launch
+                _deepSeekModels.value = models.associateBy { it.id }
+                prefs.edit().putString(K_DS_MODELS, models.joinToString("\n") {
+                    listOf(it.id, it.name.orEmpty(), it.description.orEmpty(), it.badgeLabel.orEmpty())
+                        .joinToString("\t") { f -> f.replace("\t", " ").replace("\n", " ") }
+                }).apply()
+            } catch (e: Exception) {
+                Log.w(TAG, "deepseek catalog refresh failed", e)
+            }
+        }
+    }
+
+    private fun readDeepSeekModelsCache(): Map<String, DeepSeekModelMeta> =
+        prefs.getString(K_DS_MODELS, null)?.lineSequence()?.mapNotNull { line ->
+            val f = line.split("\t")
+            if (f.size < 4 || f[0].isEmpty()) null
+            else DeepSeekModelMeta(f[0], f[1].ifEmpty { null }, f[2].ifEmpty { null }, f[3].ifEmpty { null })
+        }?.associateBy { it.id } ?: emptyMap()
 
     /** The completion page's app link arrived (in-app screen, or a browser the link was copied to). */
     fun onReturnedFromBrowser() {
@@ -391,6 +435,7 @@ class AccountRepository @Inject constructor(
         const val K_NAME = "name"
         const val K_CONTACT = "contact"
         const val K_AVATAR = "avatar_url"
+        const val K_DS_MODELS = "deepseek_models"
         const val MAX_AVATAR = 2 * 1024 * 1024
     }
 }

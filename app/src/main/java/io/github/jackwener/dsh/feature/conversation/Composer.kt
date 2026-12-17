@@ -76,7 +76,9 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import io.github.jackwener.dsh.R
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.jackwener.dsh.core.data.Effort
+import io.github.jackwener.dsh.feature.account.LocalAccount
 import io.github.jackwener.dsh.core.provider.DEEPSEEK_MODELS
 import io.github.jackwener.dsh.core.provider.ModelChoice
 import io.github.jackwener.dsh.core.provider.ModelSearch
@@ -251,7 +253,12 @@ fun Composer(
     var presetOpen by remember { mutableStateOf(false) }
     var modelOpen by remember { mutableStateOf(false) }
     var modelQuery by remember { mutableStateOf("") }
-    androidx.compose.runtime.LaunchedEffect(modelOpen) { if (!modelOpen) modelQuery = "" }
+    // DeepSeek catalog (snapshot badge e.g. 1214) from the engine /models listing.
+    val account = LocalAccount.current
+    val deepSeekMeta = account?.deepSeekModels?.collectAsStateWithLifecycle()?.value ?: emptyMap()
+    androidx.compose.runtime.LaunchedEffect(modelOpen) {
+        if (!modelOpen) modelQuery = "" else account?.refreshDeepSeekModels()
+    }
     var modeOpen by remember { mutableStateOf(false) }
     var confirmFull by remember { mutableStateOf(false) }
     val settled = rememberSettled()
@@ -400,7 +407,7 @@ fun Composer(
                     val shown = listed.map { p -> p to p.models.filter { m -> ModelSearch.matches(q, m, p.displayName(m), p.name) } }.filter { it.second.isNotEmpty() }
                     if (deepseek.isNotEmpty()) MenuSectionTitle("DeepSeek")
                     deepseek.forEachIndexed { i, (id, label) ->
-                        ModelMenuRow(id, label, null, null, null, model.isDeepSeek && id == model.model, divider = i < deepseek.lastIndex) { modelOpen = false; onModel("", id) }
+                        ModelMenuRow(id, label, deepSeekMeta[id]?.badgeLabel, null, null, model.isDeepSeek && id == model.model, divider = i < deepseek.lastIndex) { modelOpen = false; onModel("", id) }
                     }
                     shown.forEachIndexed { i, (p, models) ->
                         if (deepseek.isNotEmpty() || i > 0) MenuDivider()

@@ -55,7 +55,7 @@ test('plugin-account loads and registers every SDK method without deepseekAccoun
     'account/state', 'account/details', 'account/sign-in/start', 'account/sign-in/cancel',
     'account/sign-out', 'account/tasks/running',
     'workbuddy/oauth/start', 'workbuddy/oauth/poll', 'workbuddy/status',
-    'workbuddy/checkin', 'workbuddy/models/refresh', 'workbuddy/save',
+    'workbuddy/checkin', 'workbuddy/models/refresh', 'workbuddy/save', 'deepseek/models',
   ]) {
     assert.equal(typeof extensions.resolve(method), 'function', `${method} resolves via sdkExtensions`)
     const bail = ctx.listeners.get('sdk-extensions/resolve') ?? []
@@ -84,5 +84,25 @@ test('account state stream starts when deepseekAccount is present', async () => 
   assert.deepEqual(notified, [['account.changed', { view: { status: 'signed-out', links: { usageUrl: null, topUpUrl: null }, attempt: null } }]])
   const state = await ctx.provided.get('sdkExtensions').resolve('account/state')({})
   assert.equal(state.status, 'signed-out')
+  ctx.effects.forEach(fn => fn())
+})
+
+test('deepseek/models returns the listing badge (snapshot) and description', async () => {
+  const llm = {
+    listModels: async (route) => {
+      if (route !== 'deepseek-account') throw new Error('no key')
+      return [
+        { provider: route, id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash', description: 'desc', badge: { text: { en: '1214', zh: '1214' }, tone: 'info' } },
+        { provider: route, id: 'deepseek-v4-pro', name: 'DeepSeek-V4-Pro' },
+      ]
+    },
+  }
+  const ctx = fakeCtx({ llm })
+  plugin.apply(ctx, {})
+  const out = await ctx.provided.get('sdkExtensions').resolve('deepseek/models')({})
+  assert.deepEqual(out, { models: [
+    { id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash', description: 'desc', badge: { label: '1214', tone: 'info' } },
+    { id: 'deepseek-v4-pro', name: 'DeepSeek-V4-Pro' },
+  ] })
   ctx.effects.forEach(fn => fn())
 })
