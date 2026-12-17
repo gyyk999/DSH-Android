@@ -32,6 +32,11 @@ jobs:
         run: |
           yes | sdkmanager --licenses > /dev/null || true
           sdkmanager "platforms;android-37" "build-tools;37.0.0" "ndk;29.0.14206865" || sdkmanager --list | grep -E 'platforms;android-3[567]|ndk;29' | head -20
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-node-${{ hashFiles('native/build.sh', 'native/patches/**') }}
+          restore-keys: ccache-node-
       - name: Fetch or build native libs (libnode)
         env:
           JNI_DIR: ${{ github.workspace }}/toolchains/out/jniLibs

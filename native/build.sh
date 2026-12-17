@@ -130,7 +130,7 @@ stage_node() {
       --ninja
   fi
   ninja -C out/Release -j "$JOBS" libnode
-  local so; so="$(find out/Release -maxdepth 2 -name 'libnode.so*' -type f | head -1)"
+  local so; so="$(find out/Release -maxdepth 2 -name 'libnode.so' -type f | head -1)"
   [ -n "$so" ] || { echo "libnode.so not produced" >&2; exit 1; }
   mkdir -p "$OUT/../symbols" && cp "$so" "$OUT/../symbols/libnode.so"
   llvm-strip --strip-unneeded -o "$OUT/libnode.so" "$so"
