@@ -11,6 +11,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -63,10 +64,19 @@ fun ModelBrandIcon(id: String, name: String, iconSize: androidx.compose.ui.unit.
         "mimo" in key || "xiaomi" in key -> R.drawable.brand_xiaomimimo
         else -> null
     }
+    // Optical size per brand so glyphs match the preview's visual weight
+    // (wide/short marks like DeepSeek, MiniMax, MiMo shrink in a square box).
+    val scale = when (res) {
+        R.drawable.brand_deepseek -> 1.12f
+        R.drawable.brand_minimax -> 1.08f
+        R.drawable.brand_xiaomimimo -> 1.30f
+        R.drawable.brand_kimi, R.drawable.brand_zhipu -> 1.05f
+        else -> 1f
+    }
     Box(Modifier.size(iconSize), contentAlignment = Alignment.Center) {
         if (res == R.drawable.brand_hunyuan) androidx.compose.foundation.Image(
             androidx.compose.ui.res.painterResource(res), null, Modifier.size(iconSize * 0.857f))
-        else if (res != null) DIcon(res, size = iconSize * 0.857f, tint = c.labelPrimary)
+        else if (res != null) DIcon(res, Modifier.graphicsLayer(scaleX = scale, scaleY = scale), size = iconSize * 0.857f, tint = c.labelPrimary)
         else Canvas(Modifier.size(iconSize * 0.857f)) {
             drawCircle(c.labelPrimary, radius = size.width * 0.30f,
                 center = Offset(size.width / 2, size.height / 2),
