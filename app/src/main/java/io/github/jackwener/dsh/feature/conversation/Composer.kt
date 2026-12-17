@@ -429,9 +429,6 @@ fun Composer(
                             MenuItem(e.name, { modelOpen = false; onReasoning(e.id) }, null, desc, selected = e.selected)
                         }
                     }
-                    // #53: the chip is this conversation's; the default lives in 设置 → 模型服务.
-                    Text(stringResource(if (modelChangePending) R.string.model_applies_next else R.string.model_this_session), Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        style = DshType.xxs12, color = c.labelCaption)
                 }
             }
             }
@@ -740,9 +737,11 @@ private fun ModelMenuPopup(expanded: Boolean, onDismiss: () -> Unit, content: @C
     val provider = remember(marginPx, gapPx) {
         object : PopupPositionProvider {
             override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize): IntOffset {
-                val x = (anchorBounds.right - popupContentSize.width)
+                // Centered on screen (was anchored above the chip, which
+                // pushed tall menus against the top edge, off-center).
+                val x = ((windowSize.width - popupContentSize.width) / 2)
                     .coerceIn(marginPx, maxOf(marginPx, windowSize.width - popupContentSize.width - marginPx))
-                val y = (anchorBounds.top - popupContentSize.height - gapPx).coerceAtLeast(marginPx)
+                val y = ((windowSize.height - popupContentSize.height) / 2).coerceAtLeast(marginPx)
                 return IntOffset(x, y)
             }
         }

@@ -65,16 +65,25 @@ fun ModelBrandIcon(id: String, name: String, iconSize: androidx.compose.ui.unit.
         "claude" in key -> R.drawable.brand_claude
         "gemini" in key -> R.drawable.brand_gemini
         "step" in key -> R.drawable.brand_stepfun
+        "mimo" in key || "xiaomi" in key -> R.drawable.brand_xiaomimimo
+        "doubao" in key -> R.drawable.brand_doubao
+        "ernie" in key || "baidu" in key || "wenxin" in key -> R.drawable.brand_baidu
+        "spark" in key || "iflytek" in key -> R.drawable.brand_spark
+        "baichuan" in key -> R.drawable.brand_baichuan
+        Regex("(^|[^a-z])yi([^a-z]|$)").containsMatchIn(key) -> R.drawable.brand_yi
         else -> null
     }
     // Glyph fraction of the box per brand, matched by visual weight:
     // full-bleed marks (Hunyuan, StepFun) a touch smaller, wide/short
     // marks (DeepSeek) larger so they don't look lost. Always <= box.
+    // Keep breathing room around the glyph: full-bleed rendering merges
+    // fine strokes (MiniMax waveform, Kimi dot) into blobs at row size.
     val frac = when (res) {
-        R.drawable.brand_deepseek -> 0.96f
-        R.drawable.brand_minimax, R.drawable.brand_kimi -> 0.88f
-        R.drawable.brand_hunyuan, R.drawable.brand_stepfun -> 0.86f
-        else -> 0.90f
+        R.drawable.brand_deepseek -> 0.92f
+        R.drawable.brand_xiaomimimo -> 0.98f
+        R.drawable.brand_minimax, R.drawable.brand_kimi -> 0.78f
+        R.drawable.brand_hunyuan, R.drawable.brand_stepfun -> 0.80f
+        else -> 0.82f
     }
     Box(Modifier.size(iconSize), contentAlignment = Alignment.Center) {
         when {
@@ -90,11 +99,11 @@ fun ModelBrandIcon(id: String, name: String, iconSize: androidx.compose.ui.unit.
             else -> {
                 val letter = name.trim().firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "?"
                 Box(
-                    Modifier.size(iconSize * 0.86f).clip(RoundedCornerShape(iconSize * 0.28f))
-                        .background(c.labelPrimary.copy(alpha = 0.08f)),
+                    Modifier.size(iconSize * 0.80f).clip(RoundedCornerShape(iconSize * 0.28f))
+                        .background(c.labelPrimary),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(letter, style = DshType.xs13m, color = c.labelPrimary, maxLines = 1)
+                    Text(letter, style = DshType.xs13m, color = if (c.isDark) Color.Black else Color.White, maxLines = 1)
                 }
             }
         }
