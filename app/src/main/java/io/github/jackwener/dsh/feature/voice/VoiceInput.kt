@@ -1,7 +1,6 @@
 package io.github.jackwener.dsh.feature.voice
 
 import android.Manifest
-import android.app.Activity
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -44,9 +43,9 @@ import java.util.Locale
  * Recognizer choice: try, in order, the on-device recognizer (API 31+), then every
  * recognition service other than DSH's own stub (system default first, then the OEM's —
  * Xiaomi/MIUI — then Google, then the rest; when DSH is the default assistant, the system
- * default recognizer *is* that stub), then the RECOGNIZE_SPEECH activity of some app, else
- * the keyboard. OEM services routinely refuse (error 9) for apps they don't know, so one
- * refusal must not end the attempt while another recognizer remains untried.
+ * default recognizer *is* that stub). In-app only: never the RECOGNIZE_SPEECH activity
+ * (its system white-box popup is not our UI); exhausted candidates surface a short
+ * error in the composer strip and fall back to the keyboard.
  */
 @Stable
 class VoiceInput internal constructor(private val context: Context, private val composer: ComposerState, private val scope: CoroutineScope) {
@@ -57,7 +56,6 @@ class VoiceInput internal constructor(private val context: Context, private val 
 
     internal var onSend: () -> Unit = {}
     internal var requestPermission: () -> Unit = {}
-    internal var launchActivity: (Intent) -> Boolean = { false }
 
     private var recognizer: SpeechRecognizer? = null
     /** Untried recognizers this attempt, in order: null = on-device, else the service component. */
@@ -74,8 +72,7 @@ class VoiceInput internal constructor(private val context: Context, private val 
         val services = serviceRecognizers()
         val canOnDevice = Build.VERSION.SDK_INT >= 31 && runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(context) }.getOrDefault(false)
         if (!canOnDevice && services.isEmpty()) {
-            // No in-app recognizer: a recognizer activity needs no microphone permission of ours.
-            if (launchActivity(recognizeIntent())) dispatch(VoiceEvent.Start) else dispatch(VoiceEvent.Start).also { dispatch(VoiceEvent.Error(VoiceError.NoRecognizer)) }
+            dispatch(VoiceEvent.Start); dispatch(VoiceEvent.Error(VoiceError.NoRecognizer))
             return
         }
         if (!permissionGranted()) { requestPermission(); return }
@@ -107,12 +104,6 @@ class VoiceInput internal constructor(private val context: Context, private val 
 
     private fun permissionGranted() = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
-    internal fun onActivityResult(resultCode: Int, data: Intent?) {
-        val text = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull().orEmpty()
-        // The recognizer activity covering the panel stopped it (and so cancelled): listen again to take the result.
-        if (resultCode == Activity.RESULT_OK && text.isNotBlank()) { dispatch(VoiceEvent.Start); dispatch(VoiceEvent.Final(text)) } else cancel()
-    }
-
     internal fun release() { cancel(); destroyRecognizer() }
 
     /** [service] null = the on-device recognizer. A recognizer that cannot even be created falls through to the next candidate. */
@@ -127,13 +118,12 @@ class VoiceInput internal constructor(private val context: Context, private val 
         runCatching { r.startListening(recognizeIntent()) }.onFailure { advanceOrFail(SpeechRecognizer.ERROR_CLIENT) }
     }
 
-    /** Next untried recognizer; exhausted, the RECOGNIZE_SPEECH activity; that too unavailable, surface [error]. */
+    /** Next untried recognizer; exhausted, surface [error] in the composer strip. */
     private fun advanceOrFail(error: Int) {
         candidateIndex++
         val next = candidates.getOrNull(candidateIndex)
         if (next != null || candidateIndex < candidates.size) return listen(next)
         destroyRecognizer()
-        if (launchActivity(recognizeIntent())) return
         dispatch(VoiceEvent.Error(VoiceMachine.errorOf(error, permissionGranted())))
     }
 
@@ -238,10 +228,8 @@ fun rememberVoiceInput(composer: ComposerState, onSend: () -> Unit): VoiceInput 
     val voice = remember(composer) { VoiceInput(context, composer, scope) }
     val send by rememberUpdatedState(onSend)
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { voice.onPermission(it) }
-    val activity = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { voice.onActivityResult(it.resultCode, it.data) }
     voice.onSend = { send() }
     voice.requestPermission = { permission.launch(Manifest.permission.RECORD_AUDIO) }
-    voice.launchActivity = { i -> i.resolveActivity(context.packageManager) != null && runCatching { activity.launch(i) }.isSuccess }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(voice, lifecycle) {
         // Leaving the screen stops listening and any pending auto-send (the text stays in the draft);
