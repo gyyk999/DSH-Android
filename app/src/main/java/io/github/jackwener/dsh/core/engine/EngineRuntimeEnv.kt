@@ -39,10 +39,14 @@ object EngineRuntimeEnv {
      * Node ignores NODE_OPTIONS (and TMPDIR, NODE_COMPILE_CACHE, NODE_EXTRA_CA_CERTS — restored by
      * [PRELOAD]); the composed NODE_OPTIONS are therefore passed as argv flags as well.
      */
-    fun nodeArgv(engineDir: File, env: Bundle): List<String> {
+    fun nodeArgv(engineDir: File, env: Bundle, reportDir: File? = null): List<String> {
         val options = mergeNodeOptions(env.getString("NODE_OPTIONS"), RUNTIME_NODE_OPTIONS).split(' ').filter { it.isNotBlank() }
         val preload = File(engineDir, PRELOAD).takeIf { it.exists() }?.let { listOf("--require", it.path) } ?: emptyList()
-        return NODE_ARGV + options + (if (proxyApplied) listOf("--use-env-proxy") else emptyList()) + preload
+        // --report-on-fatalerror writes report.*.json into the cwd by default;
+        // the engine cwd is not writable/readable, so pin it to the logs dir
+        // EngineDiagnostics reads (without this the report never surfaced).
+        val report = reportDir?.let { listOf("--report-directory=" + it.apply { mkdirs() }.path) } ?: emptyList()
+        return NODE_ARGV + report + options + (if (proxyApplied) listOf("--use-env-proxy") else emptyList()) + preload
     }
 
     /** [apply] exported a proxy; read by [nodeArgv] in the same (engine) process. */

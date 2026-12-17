@@ -48,10 +48,16 @@
     - id: android-extensions
       name: '@dsh-android/plugin-extensions'
 
-# The official DeepSeek routes follow the account's `/models` listing (snapshot
-# badge e.g. "1214"). Do NOT shrink modelsTimeoutMs: in engine 0.3 it is the
-# listing request's own deadline, so 1 ms aborted every fetch and the badge
-# never arrived. The upstream default (5 s) stands.
+# rc.5's official DeepSeek routes follow the account's `/models` listing and wait up to
+# 5 s for it on the first connect: a network round trip on every cold start. Wait 1 ms:
+# the first connect uses the built-in catalog, the listing loads in the background and
+# applies from then on.
+- id: llm-deepseek
+  config:
+    modelsTimeoutMs: 1
+- id: llm-deepseek-account
+  config:
+    modelsTimeoutMs: 1
 
 # The skill catalog (a user message in every conversation with skills on) lists name + one line
 # per skill; dsh allows 500 characters per description. 250 keeps the "use when …" part of
@@ -63,13 +69,6 @@
 # ── rows a phone does not need ───────────────────────────────────────────────
 # Mounted on demand by android-extensions instead (see above).
 - id: plugin-manager
-  disabled: true
-# New in dsh 0.3: these wait on the pluginManager service above, which stays off.
-- id: tool-plugin-manager
-  disabled: true
-- id: creation-recommendations
-  disabled: true
-- id: plugin-recommendations
   disabled: true
 # Telemetry export is off on the phone (privacy; no feedback UI wired to it).
 - id: session-telemetry-otel

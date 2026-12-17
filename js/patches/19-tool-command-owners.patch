@@ -1,7 +1,7 @@
 --- a/@deepseek-ai/dsh-tools/lib/index.js
 +++ b/@deepseek-ai/dsh-tools/lib/index.js
-@@ -377,6 +377,25 @@
- 	};
+@@ -2584,6 +2584,25 @@
+ 	});
  }
  //#endregion
 +//#region DSH-Android js patch 19
@@ -24,46 +24,38 @@
 +}
 +//#endregion
  //#region lib/types/index.js
- /** Scoped tool contributions routed to the selected root registry, which answers lookups and dispatch. @module */
- /** One scope's complete tool contribution. */
-@@ -476,15 +495,31 @@
+ /**
+ * Tool registry, model presentation modes, and pre/guard/around/post/result
+@@ -2973,13 +2992,44 @@
  	*/
- 	register(tool) {
- 		assertToolDefinition(tool);
+ 	register(definition) {
+ 		const name = definition.name;
 +		// DSH-Android (js patch 19): remember which Loader entry registers each tool, so the
 +		// phone can tell a third-party plugin's tools from built-ins (mode category, approvals).
 +		const owner = registrationOwner(this.ctx);
-+		const insert = (layer) => {
-+			const undo = layer.tools.insert(tool.name, tool);
-+			if (owner === void 0) return undo;
-+			const owners = this.registrationOwners ??= /* @__PURE__ */ new Map();
-+			const record = { ...owner };
-+			owners.set(tool.name, [...owners.get(tool.name) ?? [], record]);
-+			return () => {
-+				const left = (owners.get(tool.name) ?? []).filter((item) => item !== record);
-+				if (left.length === 0) owners.delete(tool.name);
-+				else owners.set(tool.name, left);
-+				undo();
-+			};
+ 		const output = definition.output;
+ 		if (output === void 0 || typeof output !== "object" || typeof output.render !== "function" || output.presentationMeta !== void 0 && typeof output.presentationMeta !== "function") throw new TypeError(`tool "${name}" must declare output { schema, render, presentationMeta? }`);
+ 		assertSupportedJsonSchema(output.schema);
+ 		const timeoutMs = definition.timeoutMs;
+ 		if (timeoutMs !== void 0 && (!Number.isFinite(timeoutMs) || timeoutMs <= 0)) throw new TypeError(`tool "${name}" timeoutMs must be a positive finite number`);
+ 		if (name === "run_code") throw new Error(`tool name "${RUN_CODE_NAME}" is reserved for the PTC mode presentation transport and cannot be registered or shadowed`);
+-		return this.layers.effect(this.ctx, (layer) => layer.tools.insert(name, definition), { label: "tools.register()" });
++		const dispose = this.layers.effect(this.ctx, (layer) => layer.tools.insert(name, definition), { label: "tools.register()" });
++		if (owner === void 0) return dispose;
++		const owners = this.registrationOwners ??= /* @__PURE__ */ new Map();
++		const record = {
++			...owner,
++			definition
 +		};
- 		this.read(() => {
- 			const offered = findToolCandidate(void 0, this.ownLayer()?.includes.values() ?? [], tool.name, void 0);
- 			if (offered !== void 0) resolveToolCandidate(tool.name, mergeToolCandidate(offered, tool));
- 		});
- 		const guidance = tool.guidance;
--		if (guidance === void 0) return this.layers.effect(this.ctx, (layer) => layer.tools.insert(tool.name, tool), { label: "tools.register()" });
-+		if (guidance === void 0) return this.layers.effect(this.ctx, insert, { label: "tools.register()" });
- 		const section = guidance.section ?? `tool:${tool.name}`;
- 		return this.ctx.effect(function* () {
--			yield this.layers.effect(this.ctx, (layer) => layer.tools.insert(tool.name, tool), { label: "tools.register()" });
-+			yield this.layers.effect(this.ctx, insert, { label: "tools.register()" });
- 			const tools = this.guidanceTools.get(section) ?? [];
- 			this.guidanceTools.set(section, tools);
- 			tools.push(tool);
-@@ -502,6 +537,21 @@
- 		}.bind(this), "tools.register()");
- 	}
- 	/**
++		owners.set(name, [...owners.get(name) ?? [], record]);
++		return () => {
++			const left = (owners.get(name) ?? []).filter((item) => item !== record);
++			if (left.length === 0) owners.delete(name);
++			else owners.set(name, left);
++			return dispose();
++		};
++	}
++	/**
 +	* DSH-Android (js patch 19): the Loader entry that registered the most recent live tool
 +	* named `name` (`{ entryId, rowId, moduleName }`), or undefined for a tool registered
 +	* outside any Loader entry.
@@ -77,18 +69,17 @@
 +			rowId: record.rowId,
 +			moduleName: record.moduleName
 +		};
-+	}
-+	/**
- 	* Render a guidance section for the viewing scope.
- 	* @param tools - the tools that share the section.
- 	* @param guidance - guidance of the registration the system prompt renders.
+ 	}
+ 	/**
+ 	* Restrict global tools for the calling agent scope. Empty filters, unknown
 --- a/@deepseek-ai/dsh-commands/lib/index.js
 +++ b/@deepseek-ai/dsh-commands/lib/index.js
-@@ -257,7 +257,41 @@
+@@ -265,7 +265,39 @@
  		*/
  		register(definition) {
  			const registered = normalizeDefinition(definition);
 -			return this.layers.effect(this.ctx, (layer) => layer.commands.insert(registered.definition.name, registered), { label: "commands.register()" });
++			const dispose = this.layers.effect(this.ctx, (layer) => layer.commands.insert(registered.definition.name, registered), { label: "commands.register()" });
 +			// DSH-Android (js patch 19): remember which Loader entry registers each command.
 +			const name = registered.definition.name;
 +			let fiber = this.ctx?.fiber;
@@ -104,18 +95,15 @@
 +				if (parent === fiber) break;
 +				fiber = parent;
 +			}
-+			return this.layers.effect(this.ctx, (layer) => {
-+				const undo = layer.commands.insert(name, registered);
-+				if (owner === void 0) return undo;
-+				const owners = this.registrationOwners ??= /* @__PURE__ */ new Map();
-+				owners.set(name, [...owners.get(name) ?? [], owner]);
-+				return () => {
-+					const left = (owners.get(name) ?? []).filter((item) => item !== owner);
-+					if (left.length === 0) owners.delete(name);
-+					else owners.set(name, left);
-+					undo();
-+				};
-+			}, { label: "commands.register()" });
++			if (owner === void 0) return dispose;
++			const owners = this.registrationOwners ??= /* @__PURE__ */ new Map();
++			owners.set(name, [...owners.get(name) ?? [], owner]);
++			return () => {
++				const left = (owners.get(name) ?? []).filter((item) => item !== owner);
++				if (left.length === 0) owners.delete(name);
++				else owners.set(name, left);
++				return dispose();
++			};
 +		}
 +		/**
 +		* DSH-Android (js patch 19): the Loader entry that registered the most recent live command named `name`.

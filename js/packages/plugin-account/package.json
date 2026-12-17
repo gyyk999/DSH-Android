@@ -11,12 +11,8 @@
     "./loopback": "./loopback.js",
     "./package.json": "./package.json"
   },
-  "files": [
-    "index.js",
-    "loopback.js",
-    "package.json"
-  ],
+  "files": ["index.js", "loopback.js", "package.json"],
   "engines": {
-    "dsh": "0.3.0-rc.3"
+    "dsh": "0.2.1-rc.5"
   }
 }

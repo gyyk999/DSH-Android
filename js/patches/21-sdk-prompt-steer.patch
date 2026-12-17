@@ -1,19 +1,6 @@
 --- a/@deepseek-ai/dsh-sdk-jsonrpc-server/lib/index.js
 +++ b/@deepseek-ai/dsh-sdk-jsonrpc-server/lib/index.js
-@@ -427,6 +427,12 @@
- 	if (reason === "completed") return "ok";
- 	return reason === "max-tokens" && options.maxTokensAsSuccess === true ? "ok" : "error";
- }
-+/** DSH-Android (js patch 21): `session/prompt` delivery mode; undefined = dsh's own followup. */
-+function promptMode(value) {
-+	if (value === void 0 || value === null || value === "followup") return "followup";
-+	if (value === "steer") return "steer";
-+	throw new TypeError("session/prompt mode must be \"followup\" or \"steer\"");
-+}
- /**
- * SDK server over one booted harness context and transport peer. Construction
- * subscribes to session, agent, and subagent lifecycle events until shutdown;
-@@ -549,6 +555,16 @@
+@@ -120,6 +120,16 @@
  				status
  			});
  		}));
@@ -29,10 +16,10 @@
 +		}));
  		this.disposers.push(ctx.on("session/created", (session) => {
  			const parentSession = session.header.parentSession;
- 			if (session.header.origin !== "subagent" || parentSession === void 0) return;
-@@ -654,8 +670,14 @@
- 				clientTimeZone
- 			}
+ 			if (parentSession === void 0) return;
+@@ -199,8 +209,14 @@
+ 			content,
+ 			source: clientTimeZone === void 0 ? { kind: "user" } : { kind: "user", rpcId: randomUUID(), clientTimeZone }
  		});
 -		rec.handle.agent.followup(message);
 -		return { messageId: message.id };
@@ -46,13 +33,13 @@
 +		return { messageId: message.id, delivery: steer ? "step" : "turn" };
  	}
  	/**
- 	* Dispatch text as a Desktop-style input; native commands own Session state changes.
-@@ -740,7 +762,12 @@
- 			return {};
- 		}
+ 	* Restore a persisted session and repair its interrupted final turn without sending input.
+@@ -214,7 +230,12 @@
+ 		if (this.shuttingDown) throw new Error("SDK server is shutting down");
+ 		const sessionId = params.sessionId;
  		if (this.sessions.has(sessionId) || this.sessionCreations.has(sessionId)) throw new Error(`SDK session is already open or opening: ${sessionId}`);
--		await this.openSession(sessionId, true, params.permissionMode);
-+		const rec = await this.openSession(sessionId, true, params.permissionMode);
+-		await this.openSession(sessionId, true);
++		const rec = await this.openSession(sessionId, true);
 +		// DSH-Android (js patch 21): input a dead process never ran (a steer or a queued prompt still
 +		// pending in the log) is dropped, with a logged inbox splice: the app hands it back to the
 +		// user, and the next prompt would otherwise claim it again along with its own message.
@@ -61,3 +48,16 @@
  		return {};
  	}
  	/**
+@@ -460,6 +481,12 @@
+ 	}
+ };
+ //#endregion
++/** DSH-Android (js patch 21): `session/prompt` delivery mode; undefined = dsh's own followup. */
++function promptMode(value) {
++	if (value === void 0 || value === null || value === "followup") return "followup";
++	if (value === "steer") return "steer";
++	throw new TypeError("session/prompt mode must be \"followup\" or \"steer\"");
++}
+ /** DSH-Android: a canonical IANA zone for prompt sources, or undefined (dsh-time-context rejects others). */
+ function promptTimeZone(value) {
+ 	const zone = typeof value === "string" && value !== "" ? value : process.env.TZ;

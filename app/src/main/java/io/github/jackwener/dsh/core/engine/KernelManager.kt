@@ -71,6 +71,7 @@ object KernelManager {
     private fun pendingFile(context: Context) = File(context.filesDir, "engine-pending")
     private fun trialFile(context: Context) = File(context.filesDir, "engine-trial-started")
     private fun bootedFile(context: Context) = File(context.filesDir, "engine-booted")
+    private fun bundledSeenFile(context: Context) = File(context.filesDir, "engine-bundled-seen")
 
     // ---- bundled slot -------------------------------------------------------
 
@@ -238,7 +239,37 @@ object KernelManager {
      * unconfirmed trial: first boot of the trial proceeds, a second install
      * with the trial still unconfirmed means it never reached Ready -> roll back.
      */
+
+    /**
+     * Bundled-kernel downgrade rescue, once per bundled build: if this APK
+     * bundles an OLDER kernel than the active slot (the 0.3.0-rc.3 engine
+     * segfaulted at boot on device, so the branch re-bundled 0.2.1-rc.5),
+     * the active pointer still names the old bundled slot and every boot
+     * would crash again. Back up dsh-home first (data a newer kernel wrote
+     * may not read back), then point at the bundled kernel. Recorded in
+     * engine-bundled-seen so a later manual switch to the newer kernel
+     * sticks. Upgrades and same-version rebuilds never touch the pointer.
+     */
+    private fun rescueBundledDowngrade(context: Context) {
+        val bundled = bundledSlot(context)
+        val seen = runCatching { bundledSeenFile(context).readText().trim() }.getOrNull()
+        if (seen == bundled.id) return
+        val activeId = runCatching { activeFile(context).readText().trim() }.getOrNull()
+        if (!activeId.isNullOrEmpty() && activeId != bundled.id) {
+            val active = allSlots(context).firstOrNull { it.id == activeId }
+            if (active != null &&
+                compareVersions(displayVersion(active.version), displayVersion(bundled.version)) > 0) {
+                Log.w(TAG, "bundled kernel downgrade ${active.version} -> ${bundled.version}; backing up data and resetting active pointer")
+                runCatching { backupData(context) }
+                    .onFailure { Log.w(TAG, "pre-downgrade backup failed", it) }
+                activeFile(context).delete(); pendingFile(context).delete(); trialFile(context).delete()
+            }
+        }
+        runCatching { bundledSeenFile(context).writeText(bundled.id) }
+    }
+
     fun install(context: Context): File {
+        rescueBundledDowngrade(context)
         val pending = runCatching { pendingFile(context).readLines() }.getOrNull()
         if (pending != null && pending.size >= 2) {
             val (trial, previous) = pending[0].trim() to pending[1].trim()

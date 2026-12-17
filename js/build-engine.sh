@@ -121,9 +121,7 @@ log "pruning"
 before_kb=$(du -sk "$NM" | cut -f1)
 rm_pkg() { for d in "$@"; do [[ -e "$NM/$d" ]] && rm -rf "${NM:?}/$d"; done; return 0; }
 # Big optional payloads the android profile never loads.
-for d in "$NM"/@deepseek-ai/libreoffice-kit-*; do [[ -e "$d" ]] && rm -rf "$d"; done
-# 0.3 experimental surfaces (forge/liveshare/inspector client UI): Web/desktop only.
-for d in "$NM"/@deepseek-ai/dsh-experimental-*; do [[ -e "$d" ]] && rm -rf "$d"; done
+rm_pkg @deepseek-ai/libreoffice-kit-wasm
 # Fork: pi-ai and its provider SDK closure stay in the engine. The android profile still
 # disables the `llm-pi-ai` row by default (cold start), but plugins such as
 # dsh-connect-workbuddy re-enable it and import @deepseek-ai/dsh-llm-pi-ai from the engine
@@ -178,7 +176,7 @@ links=$(find "$STAGE" -type l | wc -l)
 [[ "$links" -eq 0 ]] || { find "$STAGE" -type l | head >&2; die "$links symlinks remain in the engine tree"; }
 [[ -f "$NM/@deepseek-ai/dsh/lib/bin.js" ]] || die "missing dsh entry point"
 grep -q 'libdsh_flock.so' "$NM/@deepseek-ai/node-addon-system/lib/flock.js" || die "flock patch missing"
-grep -q '"@dsh-android/bundle-android"' "$NM/@deepseek-ai/dsh-official-bundles/lib/index.js" || die "profile template patch missing"
+grep -q '"@dsh-android/bundle-android"' "$NM/@deepseek-ai/dsh-app-boot/lib/index.js" || die "profile template patch missing"
 grep -q 'sdkExtensions' "$NM/@deepseek-ai/dsh-sdk-jsonrpc-server/lib/index.js" || die "SDK extension patch missing"
 grep -q 'expose-internals' "$NM/node-addon-require-builtin/lib/index.js" || die "require-builtin patch missing"
 grep -q 'promptTimeZone' "$NM/@deepseek-ai/dsh-sdk-jsonrpc-server/lib/index.js" || die "SDK prompt time-zone patch missing"
@@ -192,7 +190,7 @@ grep -q 'patch 17' "$NM/@snnh/dsh-llm-service-lite/lib/index.js" || die "llm-ser
 grep -q 'patch 18' "$NM/@snnh/dsh-llm-service-lite/lib/index.js" || die "llm-service-lite route headers / model access patch missing"
 grep -q 'patch 22' "$NM/@snnh/dsh-llm-service-lite/lib/index.js" || die "llm-service-lite declared reasoning patch (22) missing"
 grep -q 'patch 15' "$NM/@deepseek-ai/dsh-http-proxy/lib/index.js" || die "http-proxy exclusion-glob patch missing"
-grep -q 'appendPluginRecord' "$NM/@deepseek-ai/dsh-session-store/lib/index.js" || die "dsh-session-store lacks appendPluginRecord (plugin-mode records its selection with it)"
+grep -q 'appendPluginRecord' "$NM/@deepseek-ai/dsh-session/lib/index.js" || die "dsh-session lacks appendPluginRecord (plugin-mode records its selection with it)"
 [[ -f "$NM/@dsh-android/plugin-mode/index.js" ]] || die "plugin-mode missing"
 [[ -f "$NM/@dsh-android/bundle-android/main.mjs" ]] || die "engine entry main.mjs missing"
 [[ -f "$NM/@dsh-android/plugin-extensions/pnpmfile.cjs" && -s "$NM/@dsh-android/plugin-extensions/installation-packages.json" ]] || die "plugin-extensions gate missing"

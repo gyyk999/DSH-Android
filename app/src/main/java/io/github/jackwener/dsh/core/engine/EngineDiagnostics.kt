@@ -53,6 +53,33 @@ object EngineDiagnostics {
         }
     }
 
+
+    /**
+     * Newest Node fatal-error report (--report-on-fatalerror, pinned to the
+     * logs dir by EngineRuntimeEnv), reduced to the lines that name the
+     * crash: event, JS message, top native frames. Null when none/recent
+     * reports are pruned to the last [KEEP_EXITS].
+     */
+    fun fatalReportSummary(context: Context): String? = runCatching {
+        val reports = logsDir(context).listFiles { f -> f.name.startsWith("report.") && f.name.endsWith(".json") }
+            .orEmpty().sortedByDescending { it.lastModified() }
+        reports.drop(KEEP_EXITS).forEach { it.delete() }
+        val newest = reports.firstOrNull() ?: return null
+        if (System.currentTimeMillis() - newest.lastModified() > 10 * 60_000) return null
+        val text = newest.readText()
+        fun field(name: String) = Regex("\"$name\"\\s*:\\s*\"([^\"]*)\"").find(text)?.groupValues?.get(1)
+        val frames = Regex("\"nativeStack\"\\s*:\\s*\\[(.*?)\\]", RegexOption.DOT_MATCHES_ALL)
+            .find(text)?.groupValues?.get(1)
+            ?.let { Regex("\"([^\"]+)\"").findAll(it).map { m -> m.groupValues[1] }.take(8).toList() }
+            .orEmpty()
+        listOfNotNull(
+            "fatal report ${newest.name}",
+            field("event")?.let { "event: $it" },
+            field("message")?.let { "message: $it" },
+            frames.takeIf { it.isNotEmpty() }?.joinToString("\n", prefix = "nativeStack:\n"),
+        ).joinToString("\n")
+    }.getOrNull()
+
     data class ExitRecord(val time: Long, val summary: String, val file: File)
 
     /** Newest saved exit records first. */

@@ -358,7 +358,7 @@ class EngineManager @Inject constructor(
         EngineDiagnostics.collectExitInfo(context)
         val exit = EngineDiagnostics.exitRecords(context).firstOrNull()
             ?.takeIf { System.currentTimeMillis() - it.time < 10 * 60_000 }?.summary
-        listOfNotNull(exit?.let { "exit: $it" }, EngineDiagnostics.logTail(context, 8000))
+        listOfNotNull(exit?.let { "exit: $it" }, EngineDiagnostics.fatalReportSummary(context), EngineDiagnostics.logTail(context, 8000))
             .joinToString("\n").ifBlank { null }
     }.getOrNull()
 

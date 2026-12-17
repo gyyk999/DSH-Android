@@ -180,7 +180,7 @@ export function recordedModeId(session) {
 let defaultAppend
 /** dsh's plugin-record writer (an ignorable, never model-visible log entry), loaded on first use. */
 async function appendRecord(session, type, data) {
-  defaultAppend ??= import('@deepseek-ai/dsh-session-store').then(m => m.appendPluginRecord).catch(() => null)
+  defaultAppend ??= import('@deepseek-ai/dsh-session').then(m => m.appendPluginRecord).catch(() => null)
   const append = await defaultAppend
   if (typeof append !== 'function') return
   append(session, type, data)

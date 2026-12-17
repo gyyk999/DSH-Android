@@ -79,7 +79,7 @@ class EngineService : Service() {
 
             // argv[0] ("node") is prepended by libdshengine.
             // Entry: dsh's CLI for profile android plus crash/safe-mode bookkeeping and the app-layer overlay (PLUGINS-CONTRACT §1).
-            val args = (EngineRuntimeEnv.nodeArgv(engineDir, env) + listOf(File(engineDir, "node_modules/@dsh-android/bundle-android/main.mjs").path)).toTypedArray()
+            val args = (EngineRuntimeEnv.nodeArgv(engineDir, env, EngineDiagnostics.logsDir(this@EngineService)) + listOf(File(engineDir, "node_modules/@dsh-android/bundle-android/main.mjs").path)).toTypedArray()
             val inRead = stdin[0].detachFd()
             val outWrite = stdout[1].detachFd()
             val errWrite = stderr.detachFd()
