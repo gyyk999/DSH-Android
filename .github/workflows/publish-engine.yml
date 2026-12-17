@@ -1,0 +1,53 @@
+name: Publish engine kernel
+# Builds engine.zip and publishes it as a GitHub Release (tag engine-<version>)
+# so the app's 内核管理 can download/switch kernels without a new APK.
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Check plugin JS syntax + account registration
+        run: |
+          for f in js/packages/*/*.js; do node --check "$f"; done
+          node --test js/test/plugin-account.test.mjs
+      - name: Build engine
+        env:
+          OUT_DIR: ${{ github.workspace }}/toolchains/out/engine
+        run: js/build-engine.sh
+      - name: Package release assets
+        id: pkg
+        run: |
+          set -euo pipefail
+          cd toolchains/out/engine
+          VERSION="$(cat engine-version.txt)"
+          MIN_APP="$(grep -o 'versionCode = [0-9]*' ../../../app/build.gradle.kts | grep -o '[0-9]*')"
+          cp engine.zip "engine-${VERSION}.zip"
+          sha256sum "engine-${VERSION}.zip" > "engine-${VERSION}.zip.sha256"
+          cat > "engine-${VERSION}.manifest.json" <<JSON
+          {"version":"${VERSION}","minAppVersionCode":${MIN_APP},"abi":"arm64-v8a","sha256":"$(cut -d' ' -f1 "engine-${VERSION}.zip.sha256")"}
+          JSON
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          ls -la engine-*
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd toolchains/out/engine
+          VERSION="${{ steps.pkg.outputs.version }}"
+          TAG="engine-${VERSION}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "engine-${VERSION}.zip" "engine-${VERSION}.zip.sha256" "engine-${VERSION}.manifest.json" --clobber
+          else
+            gh release create "$TAG" "engine-${VERSION}.zip" "engine-${VERSION}.zip.sha256" "engine-${VERSION}.manifest.json" \
+              --title "Engine kernel ${VERSION}" \
+              --notes "DSH engine kernel ${VERSION} for in-app 内核管理 download/switch. SHA-256 in the .sha256 asset; compat manifest in .manifest.json." \
+              --target "$GITHUB_SHA"
+          fi

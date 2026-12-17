@@ -256,7 +256,11 @@ class AccountRepository @Inject constructor(
      */
     fun refreshDeepSeekModels(force: Boolean = false) {
         val now = System.currentTimeMillis()
-        if (!force && now - deepSeekModelsAt < 5 * 60_000) return
+        // Throttle only a catalog that actually carried a badge; a badge-less
+        // or failed fetch retries on the next menu open (30s floor), instead
+        // of being cached as "done" for 5 minutes.
+        val cachedHasBadge = _deepSeekModels.value.values.any { it.badgeLabel != null }
+        if (!force && now - deepSeekModelsAt < if (cachedHasBadge) 5 * 60_000 else 30_000) return
         deepSeekModelsAt = now
         scope.launch {
             try {

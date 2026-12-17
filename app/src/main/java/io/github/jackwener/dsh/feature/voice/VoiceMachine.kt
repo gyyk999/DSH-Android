@@ -94,5 +94,28 @@ class VoiceMachine(private val autoSend: Boolean = true, private val countdownMs
             12, 13 -> VoiceError.Language
             else -> VoiceError.Other
         }
+
+        /**
+         * [errorOf] knowing whether the app itself holds the microphone permission: a recognizer
+         * reporting insufficient permissions (9) while we hold it is refusing on its own side
+         * (its service lacks the grant, an OEM quirk) — a recognizer-unavailable failure, never
+         * "you haven't granted the permission".
+         */
+        fun errorOf(code: Int, permissionGranted: Boolean): VoiceError =
+            if (code == 9 && permissionGranted) VoiceError.NoRecognizer else errorOf(code)
+
+        /**
+         * The other recognizer to try once after an error (true = on-device, false = service), or
+         * null to surface the error. The on-device recognizer falls back to the service on any
+         * error (it may lack the language or model, or refuse with 9); a service reporting
+         * insufficient permissions (9) falls back to the on-device one. One switch per attempt,
+         * and never after something was heard — heard text counts as the result instead.
+         */
+        fun retryTarget(errorCode: Int, onDevice: Boolean, onDeviceAvailable: Boolean, serviceAvailable: Boolean, heardEmpty: Boolean, alreadyRetried: Boolean): Boolean? = when {
+            alreadyRetried || !heardEmpty -> null
+            onDevice && serviceAvailable -> false
+            !onDevice && errorCode == 9 && onDeviceAvailable -> true
+            else -> null
+        }
     }
 }

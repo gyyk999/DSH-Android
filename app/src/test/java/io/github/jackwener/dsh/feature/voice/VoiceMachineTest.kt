@@ -72,6 +72,37 @@ class VoiceMachineTest {
         assertEquals(VoiceState.Idle, m.state)
     }
 
+    @Test fun `error 9 with the permission held is recognizer-unavailable, never ungranted`() {
+        assertEquals(VoiceError.NoRecognizer, VoiceMachine.errorOf(9, permissionGranted = true))
+        assertEquals(VoiceError.Permission, VoiceMachine.errorOf(9, permissionGranted = false))
+        assertEquals(VoiceError.NoMatch, VoiceMachine.errorOf(7, permissionGranted = true))
+        // Heard text still counts when the recognizer refuses despite the grant.
+        val m = listening()
+        m.on(VoiceEvent.Partial("开灯"))
+        m.on(VoiceEvent.Error(VoiceMachine.errorOf(9, permissionGranted = true)))
+        assertEquals("开灯", (m.state as VoiceState.Countdown).text)
+        // Returning from settings with the grant clears the failure (VoiceInput.onResume cancels).
+        val p = listening()
+        p.on(VoiceEvent.Error(VoiceError.Permission))
+        assertEquals(VoiceState.Failed(VoiceError.Permission), p.state)
+        p.on(VoiceEvent.Cancel)
+        assertEquals(VoiceState.Idle, p.state)
+    }
+
+    @Test fun `error 9 switches to the other recognizer once, either way`() {
+        // On-device falls back to the service on 9 (and on any other error, as before).
+        assertEquals(false, VoiceMachine.retryTarget(9, onDevice = true, onDeviceAvailable = true, serviceAvailable = true, heardEmpty = true, alreadyRetried = false))
+        assertEquals(false, VoiceMachine.retryTarget(12, onDevice = true, onDeviceAvailable = true, serviceAvailable = true, heardEmpty = true, alreadyRetried = false))
+        // A service reporting 9 falls back to the on-device recognizer; other service errors surface.
+        assertEquals(true, VoiceMachine.retryTarget(9, onDevice = false, onDeviceAvailable = true, serviceAvailable = true, heardEmpty = true, alreadyRetried = false))
+        assertNull(VoiceMachine.retryTarget(2, onDevice = false, onDeviceAvailable = true, serviceAvailable = true, heardEmpty = true, alreadyRetried = false))
+        // No other recognizer, the switch already spent, or something heard: surface the error.
+        assertNull(VoiceMachine.retryTarget(9, onDevice = true, onDeviceAvailable = true, serviceAvailable = false, heardEmpty = true, alreadyRetried = false))
+        assertNull(VoiceMachine.retryTarget(9, onDevice = false, onDeviceAvailable = false, serviceAvailable = true, heardEmpty = true, alreadyRetried = false))
+        assertNull(VoiceMachine.retryTarget(9, onDevice = false, onDeviceAvailable = true, serviceAvailable = true, heardEmpty = true, alreadyRetried = true))
+        assertNull(VoiceMachine.retryTarget(9, onDevice = true, onDeviceAvailable = true, serviceAvailable = true, heardEmpty = false, alreadyRetried = false))
+    }
+
     @Test fun `level, join and error codes`() {
         val m = listening()
         m.on(VoiceEvent.Level(10f))

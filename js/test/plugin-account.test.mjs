@@ -90,10 +90,15 @@ test('account state stream starts when deepseekAccount is present', async () => 
 test('deepseek/models returns the listing badge (snapshot) and description', async () => {
   const llm = {
     listModels: async (route) => {
-      if (route !== 'deepseek-account') throw new Error('no key')
-      return [
-        { provider: route, id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash', description: 'desc', badge: { text: { en: '1214', zh: '1214' }, tone: 'info' } },
+      // Account route lists models WITHOUT badges; official route carries the
+      // snapshot badge nested in client_metadata. Both must merge.
+      if (route === 'deepseek-account') return [
+        { provider: route, id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash', description: 'desc' },
         { provider: route, id: 'deepseek-v4-pro', name: 'DeepSeek-V4-Pro' },
+      ]
+      return [
+        { provider: route, id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash',
+          client_metadata: { 'deepseek-harness': { badge: { text: { en: '1214', zh: '1214' }, tone: 'info' } } } },
       ]
     },
   }

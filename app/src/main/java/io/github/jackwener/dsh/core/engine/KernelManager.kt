@@ -1,0 +1,415 @@
+package io.github.jackwener.dsh.core.engine
+
+import android.content.Context
+import android.os.Build
+import android.system.Os
+import android.util.Log
+import io.github.jackwener.dsh.BuildConfig
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
+import java.util.Properties
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+
+/** One installed engine ("kernel") slot. The bundled slot always exists as the fallback. */
+data class KernelSlot(
+    val id: String,
+    val version: String,
+    val sha256: String,
+    val bundled: Boolean,
+    val installed: Boolean,
+    val installedAt: Long,
+    val minAppVersionCode: Int,
+    val abi: String,
+    val sizeBytes: Long,
+) {
+    val compatible: Boolean
+        get() = bundled || (minAppVersionCode <= BuildConfig.VERSION_CODE &&
+            (abi.isBlank() || abi in Build.SUPPORTED_ABIS.toList()))
+}
+
+/** A downloadable engine release on GitHub (tag `engine-<version>`). */
+data class KernelRelease(
+    val version: String,
+    val tag: String,
+    val zipUrl: String,
+    val shaUrl: String,
+    val manifestUrl: String,
+    val sizeBytes: Long,
+    val publishedAt: String,
+)
+
+/**
+ * Kernel (engine) slots, borrowed from the Tauri desktop shell's design:
+ * prebuilt engine packages published to GitHub Releases, one slot directory per
+ * version, an active-pointer file, SHA-256 fail-closed downloads, a compat gate,
+ * and rollback by pointing back at the previous slot.
+ *
+ * Layout under filesDir:
+ *   engine-slots/<slotId>/   unpacked engine + slot.meta
+ *   engine-active            active slot id (absent = bundled)
+ *   engine-pending           "trialId\npreviousId" while a switch is unconfirmed
+ *   engine-trial-started     trial slot id once the engine process picked it up
+ *   kernel-backups/          latest pre-switch backup of dsh-home (zip)
+ *
+ * A switch is confirmed only when the new engine reaches Ready
+ * ([confirmSwitch], called by EngineManager). If the engine process starts a
+ * trial and the next install still sees it unconfirmed, the trial is rolled
+ * back automatically — a kernel that cannot boot cannot brick the app.
+ */
+object KernelManager {
+    private const val TAG = "KernelManager"
+    private const val REPO = "gyyk999/DSH-Android"
+    private const val MAX_DOWNLOADED_SLOTS = 2
+
+    private fun slotsRoot(context: Context) = File(context.filesDir, "engine-slots").apply { mkdirs() }
+    private fun activeFile(context: Context) = File(context.filesDir, "engine-active")
+    private fun pendingFile(context: Context) = File(context.filesDir, "engine-pending")
+    private fun trialFile(context: Context) = File(context.filesDir, "engine-trial-started")
+
+    // ---- bundled slot -------------------------------------------------------
+
+    private fun bundledSha(context: Context): String =
+        runCatching { context.assets.open("engine.sha256").bufferedReader().readText().trim().split(Regex("\\s+")).first() }
+            .getOrDefault("unknown")
+
+    private fun bundledVersion(context: Context): String =
+        runCatching { context.assets.open("engine-version.txt").bufferedReader().readText().trim() }
+            .getOrDefault("bundled")
+
+    fun bundledSlot(context: Context): KernelSlot {
+        val sha = bundledSha(context)
+        val id = "bundled-" + sha.take(16)
+        val dir = File(slotsRoot(context), id)
+        return KernelSlot(id, bundledVersion(context), sha, bundled = true,
+            installed = File(dir, ".installed").exists(), installedAt = 0L,
+            minAppVersionCode = 0, abi = "", sizeBytes = if (dir.exists()) dir.walkTopDown().sumOf { it.length() } else 0L)
+    }
+
+    private fun ensureBundled(context: Context): File {
+        val slot = bundledSlot(context)
+        val dir = File(slotsRoot(context), slot.id)
+        if (File(dir, ".installed").exists()) return dir
+        // Migrate the pre-slot layout (files/engine/<sha16>) instead of re-unpacking ~40MB.
+        val legacy = File(context.filesDir, "engine/" + slot.sha256.take(16))
+        dir.deleteRecursively()
+        if (File(legacy, ".installed").exists() && legacy.renameTo(dir)) {
+            Log.i(TAG, "migrated legacy engine dir to slot ${slot.id}")
+        } else {
+            dir.mkdirs()
+            unzip(context.assets.open("engine.zip").buffered(), dir)
+            File(dir, ".installed").writeText(slot.sha256)
+        }
+        writeMeta(dir, slot)
+        return dir
+    }
+
+    // ---- slots --------------------------------------------------------------
+
+    private fun writeMeta(dir: File, slot: KernelSlot) {
+        val p = Properties()
+        p.setProperty("id", slot.id); p.setProperty("version", slot.version)
+        p.setProperty("sha256", slot.sha256); p.setProperty("bundled", slot.bundled.toString())
+        p.setProperty("installedAt", slot.installedAt.toString())
+        p.setProperty("minAppVersionCode", slot.minAppVersionCode.toString())
+        p.setProperty("abi", slot.abi)
+        File(dir, "slot.meta").outputStream().use { p.store(it, "dsh kernel slot") }
+    }
+
+    private fun readMeta(dir: File): KernelSlot? {
+        val f = File(dir, "slot.meta")
+        if (!f.exists()) return null
+        val p = Properties().apply { runCatching { f.inputStream().use { load(it) } } }
+        val id = p.getProperty("id") ?: return null
+        return KernelSlot(
+            id = id,
+            version = p.getProperty("version") ?: id,
+            sha256 = p.getProperty("sha256") ?: "",
+            bundled = p.getProperty("bundled") == "true",
+            installed = File(dir, ".installed").exists(),
+            installedAt = p.getProperty("installedAt")?.toLongOrNull() ?: 0L,
+            minAppVersionCode = p.getProperty("minAppVersionCode")?.toIntOrNull() ?: 0,
+            abi = p.getProperty("abi") ?: "",
+            sizeBytes = dir.walkTopDown().sumOf { it.length() },
+        )
+    }
+
+    /** Bundled first, then downloaded newest-first. */
+    fun listSlots(context: Context): List<KernelSlot> {
+        val bundled = bundledSlot(context)
+        val downloaded = slotsRoot(context).listFiles()
+            ?.filter { it.isDirectory && it.name != bundled.id && !it.name.startsWith(".") }
+            ?.mapNotNull { readMeta(it) }
+            ?.sortedByDescending { it.installedAt } ?: emptyList()
+        return listOf(bundled) + downloaded
+    }
+
+    fun activeSlotId(context: Context): String =
+        runCatching { activeFile(context).readText().trim() }.getOrNull()
+            ?.takeIf { it.isNotEmpty() } ?: bundledSlot(context).id
+
+    fun activeSlot(context: Context): KernelSlot =
+        listSlots(context).firstOrNull { it.id == activeSlotId(context) } ?: bundledSlot(context)
+
+    fun deleteSlot(context: Context, slotId: String) {
+        require(slotId != activeSlotId(context)) { "cannot delete the active kernel" }
+        val slot = listSlots(context).firstOrNull { it.id == slotId } ?: return
+        require(!slot.bundled) { "cannot delete the bundled kernel" }
+        File(slotsRoot(context), slotId).deleteRecursively()
+    }
+
+    /** Keep the bundled slot + the newest [MAX_DOWNLOADED_SLOTS] downloaded (never the active one). */
+    private fun prune(context: Context) {
+        val active = activeSlotId(context)
+        val downloaded = listSlots(context).filter { !it.bundled }
+        downloaded.drop(MAX_DOWNLOADED_SLOTS).filter { it.id != active }.forEach {
+            Log.i(TAG, "pruning old kernel slot ${it.id}")
+            File(slotsRoot(context), it.id).deleteRecursively()
+        }
+        // Legacy pre-slot engine dirs are dead weight once migrated.
+        File(context.filesDir, "engine").deleteRecursively()
+    }
+
+    // ---- install / switch ---------------------------------------------------
+
+    /**
+     * The engine directory the :engine process should boot. Resolves an
+     * unconfirmed trial: first boot of the trial proceeds, a second install
+     * with the trial still unconfirmed means it never reached Ready -> roll back.
+     */
+    fun install(context: Context): File {
+        val pending = runCatching { pendingFile(context).readLines() }.getOrNull()
+        if (pending != null && pending.size >= 2) {
+            val (trial, previous) = pending[0].trim() to pending[1].trim()
+            val started = runCatching { trialFile(context).readText().trim() }.getOrNull()
+            if (started == trial) {
+                Log.w(TAG, "kernel trial $trial never confirmed; rolling back to $previous")
+                activeFile(context).writeText(previous)
+                pendingFile(context).delete(); trialFile(context).delete()
+            } else {
+                trialFile(context).writeText(trial)
+            }
+        }
+        val active = activeSlot(context)
+        val dir = if (active.bundled) ensureBundled(context) else File(slotsRoot(context), active.id)
+        if (!active.bundled && !File(dir, ".installed").exists()) {
+            Log.w(TAG, "active kernel ${active.id} missing/corrupt; falling back to bundled")
+            activeFile(context).delete(); pendingFile(context).delete(); trialFile(context).delete()
+            val bundled = ensureBundled(context)
+            linkTools(context); prune(context)
+            return bundled
+        }
+        linkTools(context)
+        prune(context)
+        return dir
+    }
+
+    /** Back up user data, then point at [slotId] as an unconfirmed trial. Caller restarts the engine. */
+    fun beginSwitch(context: Context, slotId: String) {
+        val slot = listSlots(context).firstOrNull { it.id == slotId }
+            ?: throw IllegalArgumentException("unknown kernel slot $slotId")
+        require(slot.compatible) {
+            "kernel ${slot.version} needs app versionCode >= ${slot.minAppVersionCode} / abi ${slot.abi}; this app is ${BuildConfig.VERSION_CODE} / ${Build.SUPPORTED_ABIS.joinToString()}"
+        }
+        require(slot.bundled || slot.installed) { "kernel ${slot.version} is not installed" }
+        backupData(context)
+        val previous = activeSlotId(context)
+        pendingFile(context).writeText("$slotId\n$previous\n")
+        trialFile(context).delete()
+        activeFile(context).writeText(slotId)
+        Log.i(TAG, "kernel switch trial: $previous -> $slotId (${slot.version})")
+    }
+
+    /** The trial engine reached Ready: keep it. */
+    fun confirmSwitch(context: Context) {
+        if (pendingFile(context).exists()) Log.i(TAG, "kernel switch confirmed: ${activeSlotId(context)}")
+        pendingFile(context).delete(); trialFile(context).delete()
+        prune(context)
+    }
+
+    /** Point back at the pre-trial kernel (or bundled). Caller restarts the engine. */
+    fun rollbackSwitch(context: Context): String {
+        val previous = runCatching { pendingFile(context).readLines().getOrNull(1)?.trim() }.getOrNull()
+            ?.takeIf { it.isNotEmpty() } ?: bundledSlot(context).id
+        activeFile(context).writeText(previous)
+        pendingFile(context).delete(); trialFile(context).delete()
+        Log.w(TAG, "kernel switch rolled back to $previous")
+        return previous
+    }
+
+    val hasPendingSwitch: (Context) -> Boolean = { pendingFile(it).exists() }
+
+    /** Zip files/dsh-home into kernel-backups/, keeping only the latest backup. */
+    fun backupData(context: Context): File? {
+        val home = File(context.filesDir, "dsh-home")
+        if (!home.exists()) return null
+        val dir = File(context.filesDir, "kernel-backups").apply { mkdirs() }
+        val tmp = File(dir, "backup-${System.currentTimeMillis()}.zip.tmp")
+        val out = File(dir, tmp.name.removeSuffix(".tmp"))
+        ZipOutputStream(tmp.outputStream().buffered()).use { zip ->
+            home.walkTopDown().filter { it.isFile }.forEach { f ->
+                zip.putNextEntry(ZipEntry(f.relativeTo(home).path))
+                f.inputStream().use { it.copyTo(zip) }
+                zip.closeEntry()
+            }
+        }
+        check(tmp.renameTo(out)) { "could not store kernel backup" }
+        dir.listFiles()?.filter { it != out }?.forEach { it.delete() }
+        Log.i(TAG, "pre-switch data backup: ${out.name} (${out.length()} bytes)")
+        return out
+    }
+
+    // ---- download -----------------------------------------------------------
+
+    fun fetchReleases(): List<KernelRelease> {
+        val json = httpGetText("https://api.github.com/repos/$REPO/releases?per_page=30")
+        val releases = JSONArray(json)
+        val out = mutableListOf<KernelRelease>()
+        for (i in 0 until releases.length()) {
+            val r = releases.getJSONObject(i)
+            val tag = r.optString("tag_name")
+            if (!tag.startsWith("engine-")) continue
+            val version = tag.removePrefix("engine-")
+            var zip = ""; var sha = ""; var manifest = ""; var size = 0L
+            val assets = r.optJSONArray("assets") ?: continue
+            for (j in 0 until assets.length()) {
+                val a = assets.getJSONObject(j)
+                val name = a.optString("name")
+                val url = a.optString("browser_download_url")
+                when {
+                    name.endsWith(".zip") -> { zip = url; size = a.optLong("size") }
+                    name.endsWith(".sha256") -> sha = url
+                    name.endsWith(".manifest.json") -> manifest = url
+                }
+            }
+            if (zip.isNotEmpty() && sha.isNotEmpty()) {
+                out += KernelRelease(version, tag, zip, sha, manifest, size, r.optString("published_at"))
+            }
+        }
+        return out
+    }
+
+    /**
+     * Download + verify + unpack a release into a slot. SHA-256 mismatch,
+     * incompatible manifest, or a bad archive discards everything (fail-closed,
+     * like the Tauri shell). Does not activate the slot.
+     */
+    fun download(context: Context, release: KernelRelease, onProgress: (Long, Long) -> Unit = { _, _ -> }): KernelSlot {
+        var minApp = 0; var abi = ""
+        if (release.manifestUrl.isNotEmpty()) {
+            val m = JSONObject(httpGetText(release.manifestUrl))
+            minApp = m.optInt("minAppVersionCode", 0)
+            abi = m.optString("abi", "")
+            val manifestVersion = m.optString("version", release.version)
+            require(manifestVersion == release.version) { "manifest version $manifestVersion != release ${release.version}" }
+        }
+        require(minApp <= BuildConfig.VERSION_CODE) {
+            "kernel ${release.version} needs app versionCode >= $minApp; this app is ${BuildConfig.VERSION_CODE}, update the app first"
+        }
+        require(abi.isBlank() || abi in Build.SUPPORTED_ABIS.toList()) {
+            "kernel ${release.version} is for abi $abi; this device is ${Build.SUPPORTED_ABIS.joinToString()}"
+        }
+        val expectedSha = httpGetText(release.shaUrl).trim().split(Regex("\\s+")).first().lowercase()
+        require(expectedSha.matches(Regex("[0-9a-f]{64}"))) { "release has no valid SHA-256 digest; refusing to download" }
+
+        val staging = File(slotsRoot(context), ".staging-${System.currentTimeMillis()}").apply { mkdirs() }
+        try {
+            val zipFile = File(staging, "engine.zip")
+            val digest = MessageDigest.getInstance("SHA-256")
+            httpDownload(release.zipUrl, zipFile, digest, onProgress)
+            val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
+            require(actualSha == expectedSha) { "SHA-256 mismatch (expected $expectedSha, got $actualSha); download discarded" }
+
+            val unpacked = File(staging, "unpacked").apply { mkdirs() }
+            unzip(zipFile.inputStream().buffered(), unpacked)
+            val entry = File(unpacked, "node_modules/@dsh-android/bundle-android/main.mjs")
+            require(entry.exists()) { "engine package is missing its entry point; discarded" }
+            val packedVersion = runCatching { File(unpacked, "engine-version.txt").readText().trim() }.getOrDefault("")
+            require(packedVersion == release.version) { "engine package version '$packedVersion' != release '${release.version}'; discarded" }
+
+            val slotId = "dl-" + release.version.replace(Regex("[^A-Za-z0-9._-]"), "-") + "-" + actualSha.take(8)
+            val slot = KernelSlot(slotId, release.version, actualSha, bundled = false, installed = true,
+                installedAt = System.currentTimeMillis(), minAppVersionCode = minApp, abi = abi,
+                sizeBytes = unpacked.walkTopDown().sumOf { it.length() })
+            File(unpacked, ".installed").writeText(actualSha)
+            writeMeta(unpacked, slot)
+            val dest = File(slotsRoot(context), slotId)
+            if (dest.exists() && File(dest, ".installed").exists()) return readMeta(dest) ?: slot
+            dest.deleteRecursively()
+            check(unpacked.renameTo(dest)) { "could not move kernel slot into place" }
+            prune(context)
+            Log.i(TAG, "kernel downloaded: ${slot.version} -> $slotId")
+            return slot
+        } finally {
+            staging.deleteRecursively()
+        }
+    }
+
+    // ---- helpers ------------------------------------------------------------
+
+    private fun unzip(input: java.io.InputStream, dir: File) {
+        ZipInputStream(input).use { zip ->
+            generateSequence { zip.nextEntry }.forEach { e ->
+                val out = File(dir, e.name).canonicalFile
+                require(out.path.startsWith(dir.canonicalPath + File.separator) || out.path == dir.canonicalPath) { "bad entry ${e.name}" }
+                if (e.isDirectory) out.mkdirs() else {
+                    out.parentFile?.mkdirs()
+                    out.outputStream().use { zip.copyTo(it) }
+                }
+            }
+        }
+    }
+
+    private fun connect(url: String): HttpURLConnection =
+        (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 20_000; readTimeout = 60_000
+            setRequestProperty("User-Agent", "DSH-Android/${BuildConfig.VERSION_NAME}")
+            setRequestProperty("Accept", "application/vnd.github+json")
+            instanceFollowRedirects = true
+        }
+
+    private fun httpGetText(url: String): String {
+        val c = connect(url)
+        check(c.responseCode in 200..299) { "HTTP ${c.responseCode} for $url" }
+        return c.inputStream.bufferedReader().use { it.readText() }
+    }
+
+    private fun httpDownload(url: String, dest: File, digest: MessageDigest, onProgress: (Long, Long) -> Unit) {
+        val c = connect(url)
+        check(c.responseCode in 200..299) { "HTTP ${c.responseCode} for $url" }
+        val total = c.contentLengthLong
+        var done = 0L
+        c.inputStream.buffered().use { input ->
+            dest.outputStream().buffered().use { out ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    digest.update(buf, 0, n)
+                    out.write(buf, 0, n)
+                    done += n
+                    onProgress(done, total)
+                }
+            }
+        }
+    }
+
+    /** files/bin holds symlinks to executables shipped as lib*.so (the only exec-allowed location). */
+    private fun linkTools(context: Context) {
+        val bin = File(context.filesDir, "bin").apply { mkdirs() }
+        val nativeDir = context.applicationInfo.nativeLibraryDir
+        mapOf("rg" to "librg.so", "node" to "libdshnode.so").forEach { (name, lib) ->
+            val link = File(bin, name)
+            val target = File(nativeDir, lib)
+            if (!target.exists()) return@forEach
+            runCatching { if (Os.readlink(link.path) == target.path) return@forEach }
+            link.delete()
+            Os.symlink(target.path, link.path)
+        }
+    }
+}

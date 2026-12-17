@@ -214,6 +214,10 @@ INPUT_HASH=$( (cd "$JS_DIR" && cat engine/package-lock.json patches/*.patch \
   packages/bundle-android/cordis.patch.yml packages/bundle-android/android-env.cjs packages/bundle-android/main.mjs packages/*/package.json packages/plugin-*/*.js packages/plugin-extensions/*.cjs packages/plugin-extensions/*.mjs packages/plugin-extensions/*.json packages/llm-service-lite/lib/index.js scripts/*.mjs build-engine.sh) | sha256sum | cut -c1-10)
 ENGINE_VERSION="${DSH_VERSION}-a${INPUT_HASH}"
 printf '%s\n' "$ENGINE_VERSION" > "$STAGE/engine-version.txt"
+# Compat manifest inside the package (kernel management gate): the native
+# libs live in the APK, so a kernel only runs on app versionCode >= this.
+MIN_APP_VERSION_CODE="$(grep -o 'versionCode = [0-9]*' "$AGENT_DIR/app/build.gradle.kts" | grep -o '[0-9]*' || echo 0)"
+printf '{"version":"%s","minAppVersionCode":%s,"abi":"arm64-v8a"}\n' "$ENGINE_VERSION" "$MIN_APP_VERSION_CODE" > "$STAGE/engine-manifest.json"
 printf '%s\n' "$ENGINE_VERSION" > "$OUT_DIR/engine-version.txt"
 log "engine version $ENGINE_VERSION"
 

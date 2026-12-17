@@ -334,6 +334,8 @@ class EngineManager @Inject constructor(
             })
             startupMillis = System.currentTimeMillis() - t0
             _state.value = EngineState.Ready
+            // A kernel-switch trial that reached Ready is kept (KernelManager).
+            runCatching { KernelManager.confirmSwitch(context) }
             // bind = :engine process + service up (Android); boot = Node + dsh until account/state answers.
             Log.i(TAG, "engine gen $gen ready in ${startupMillis}ms (bind ${tBound - t0}, boot ${tBooted - tBound}, initialize ${System.currentTimeMillis() - tBooted})")
             scope.launch { delay(RestartPolicy.STABLE_MS); if (generation == gen && sdk === peer) restarts.recordHealthy() }
@@ -391,6 +393,28 @@ class EngineManager @Inject constructor(
     }
 
     fun cancelIdleShutdown() { idleJob?.cancel() }
+
+    /**
+     * Switch the active kernel slot and restart the engine on it. The switch is
+     * a trial until the new engine reaches Ready; any start failure rolls the
+     * pointer back and restarts the previous kernel. Data is backed up first
+     * (KernelManager.beginSwitch). Throws with the previous kernel restored.
+     */
+    suspend fun switchKernel(slotId: String) {
+        mutex.withLock {
+            withContext(Dispatchers.IO) { KernelManager.beginSwitch(context, slotId) }
+            shutdownLocked()
+            try {
+                startLocked(settings.current(), secrets.read() != null)
+            } catch (e: Exception) {
+                Log.w(TAG, "kernel switch to $slotId failed; rolling back", e)
+                withContext(Dispatchers.IO) { KernelManager.rollbackSwitch(context) }
+                runCatching { startLocked(settings.current(), secrets.read() != null) }
+                    .onFailure { Log.e(TAG, "rollback kernel also failed to start", it) }
+                throw e
+            }
+        }
+    }
 
     /** Hard stop: the SDK has no cancel method, so stopping a turn means stopping the process. */
     suspend fun stop() { mutex.withLock { shutdownLocked() }; keepAlive() }

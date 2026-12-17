@@ -20,6 +20,9 @@ import io.github.jackwener.dsh.core.data.UsageDao
 import io.github.jackwener.dsh.core.data.UsageEntity
 import io.github.jackwener.dsh.core.engine.EngineManager
 import io.github.jackwener.dsh.core.engine.EngineState
+import io.github.jackwener.dsh.core.engine.KernelManager
+import io.github.jackwener.dsh.core.engine.KernelRelease
+import io.github.jackwener.dsh.core.engine.KernelSlot
 import io.github.jackwener.dsh.core.model.ToolGroup
 import io.github.jackwener.dsh.R
 import io.github.jackwener.dsh.core.diagnostics.DiagnosticsInput
@@ -249,6 +252,20 @@ class SettingsViewModel @Inject constructor(
     /** Only the degraded (untrusted) agent screen works on this phone (#60); the setting says what that means. */
     val agentScreenDegraded: Boolean get() = agentScreen.degradedReason != null
     fun restartEngine() = viewModelScope.launch { sessions.restartEngine() }
+
+    // ---- kernel (engine) management: slots, download, switch with rollback ----
+    suspend fun kernelSlots(): Pair<List<KernelSlot>, String> = withContext(Dispatchers.IO) {
+        KernelManager.listSlots(context) to KernelManager.activeSlotId(context)
+    }
+    suspend fun kernelReleases(): List<KernelRelease> = withContext(Dispatchers.IO) { KernelManager.fetchReleases() }
+    suspend fun kernelDownload(release: KernelRelease, onProgress: (Long, Long) -> Unit): KernelSlot =
+        withContext(Dispatchers.IO) { KernelManager.download(context, release, onProgress) }
+    suspend fun kernelDelete(slotId: String) = withContext(Dispatchers.IO) { KernelManager.deleteSlot(context, slotId) }
+    /** Switch + restart; refused while a conversation is running (it would kill the turn). */
+    suspend fun kernelSwitch(slotId: String) {
+        check(!sessions.hasEngineRuns()) { "a conversation is running; switch kernels when it finishes" }
+        engine.switchKernel(slotId)
+    }
     val engineLog: String? get() = io.github.jackwener.dsh.core.engine.EngineDiagnostics.logTail(context, 4000)
     val lastEngineExit: String? get() = ReliabilityDoctor.lastExitText(context)
     /** Bumped on resume so permission rows re-check their status. */

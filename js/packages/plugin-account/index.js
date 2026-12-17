@@ -142,12 +142,22 @@ export function apply(ctx, config = {}) {
   async function deepseekModels() {
     const llm = ctx.get('llm')
     if (!llm?.listModels) return { models: [] }
-    const badgeLabel = (badge) => {
-      const text = badge?.text
-      if (typeof text === 'string') return text
-      if (text && typeof text === 'object') return text['zh-cn'] ?? text.zh ?? text.en ?? Object.values(text)[0]
+    // The badge shape varies by route/build: {text:{zh,en},tone}, {label},
+    // a bare string, or nested under client_metadata["deepseek-harness"].
+    const localized = (v) => {
+      if (typeof v === 'string' && v) return v
+      if (v && typeof v === 'object') return v['zh-cn'] ?? v.zh ?? v.en ?? Object.values(v).find(x => typeof x === 'string' && x)
       return undefined
     }
+    const badgeOf = (m) => {
+      const raw = m.badge ?? m.client_metadata?.['deepseek-harness']?.badge ?? m.clientMetadata?.['deepseek-harness']?.badge
+        ?? m.metadata?.badge ?? m.meta?.badge
+      const label = localized(raw?.text ?? raw?.label ?? raw?.name ?? raw)
+      return label ? { label, tone: raw?.tone ?? 'neutral' } : undefined
+    }
+    // Merge BOTH routes: the account route can list models without badges
+    // while the official route carries them (and vice versa). Breaking after
+    // the first non-empty route was why the phone never showed 1214.
     const byId = new Map()
     for (const route of ['deepseek-account', 'deepseek-official']) {
       let listed
@@ -156,16 +166,17 @@ export function apply(ctx, config = {}) {
         continue
       }
       for (const m of listed ?? []) {
-        if (!m?.id || byId.has(m.id)) continue
-        const label = badgeLabel(m.badge)
+        if (!m?.id) continue
+        const prev = byId.get(m.id)
+        const badge = badgeOf(m) ?? prev?.badge
+        const description = localized(m.description) ?? prev?.description
         byId.set(m.id, {
           id: m.id,
-          name: m.name ?? m.id,
-          ...(m.description ? { description: m.description } : {}),
-          ...(label ? { badge: { label, tone: m.badge?.tone ?? 'neutral' } } : {}),
+          name: localized(m.name) ?? prev?.name ?? m.id,
+          ...(description ? { description } : {}),
+          ...(badge ? { badge } : {}),
         })
       }
-      if (byId.size > 0) break
     }
     return { models: [...byId.values()] }
   }

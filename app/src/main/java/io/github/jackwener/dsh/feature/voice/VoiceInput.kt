@@ -58,6 +58,9 @@ class VoiceInput internal constructor(private val context: Context, private val 
 
     private var recognizer: SpeechRecognizer? = null
     private var onDevice = false
+    /** Whether the on-device recognizer exists this attempt, and whether the one switch to the other recognizer is spent. */
+    private var onDeviceAvailable = false
+    private var retried = false
     private var draft = ""
     private var timer: Job? = null
 
@@ -73,7 +76,9 @@ class VoiceInput internal constructor(private val context: Context, private val 
             if (launchActivity(recognizeIntent())) dispatch(VoiceEvent.Start) else dispatch(VoiceEvent.Start).also { dispatch(VoiceEvent.Error(VoiceError.NoRecognizer)) }
             return
         }
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) { requestPermission(); return }
+        if (!permissionGranted()) { requestPermission(); return }
+        retried = false
+        onDeviceAvailable = canOnDevice
         dispatch(VoiceEvent.Start)
         listen(onDevice = canOnDevice, service)
     }
@@ -92,8 +97,13 @@ class VoiceInput internal constructor(private val context: Context, private val 
     fun onUserEdit() = cancel()
 
     internal fun onPermission(granted: Boolean) {
-        if (granted) start() else { dispatch(VoiceEvent.Start); dispatch(VoiceEvent.Error(VoiceError.Permission)) }
+        if (granted || permissionGranted()) start() else { dispatch(VoiceEvent.Start); dispatch(VoiceEvent.Error(VoiceError.Permission)) }
     }
+
+    /** Back in the foreground (e.g. from system settings): a permission failure must not outlive the grant. */
+    internal fun onResume() { if (state == VoiceState.Failed(VoiceError.Permission) && permissionGranted()) cancel() }
+
+    private fun permissionGranted() = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
     internal fun onActivityResult(resultCode: Int, data: Intent?) {
         val text = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull().orEmpty()
@@ -128,9 +138,10 @@ class VoiceInput internal constructor(private val context: Context, private val 
         override fun onError(error: Int) {
             if (!current) return
             val heard = (state as? VoiceState.Listening)?.text.orEmpty()
-            // The on-device model may lack the language (or fail outright): retry once with the service recognizer.
-            if (onDevice && heard.isEmpty() && service != null && error != SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) return listen(onDevice = false, service)
-            dispatch(VoiceEvent.Error(VoiceMachine.errorOf(error)))
+            // One switch to the other recognizer (either way on error 9); see VoiceMachine.retryTarget.
+            val target = VoiceMachine.retryTarget(error, onDevice, onDeviceAvailable, service != null, heard.isEmpty(), retried)
+            if (target != null) { retried = true; return listen(onDevice = target, service) }
+            dispatch(VoiceEvent.Error(VoiceMachine.errorOf(error, permissionGranted())))
         }
     }
 
@@ -213,8 +224,9 @@ fun rememberVoiceInput(composer: ComposerState, onSend: () -> Unit): VoiceInput 
     voice.launchActivity = { i -> i.resolveActivity(context.packageManager) != null && runCatching { activity.launch(i) }.isSuccess }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(voice, lifecycle) {
-        // Leaving the screen stops listening and any pending auto-send; the text stays in the draft.
-        val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_STOP) voice.cancel() }
+        // Leaving the screen stops listening and any pending auto-send (the text stays in the draft);
+        // returning clears a permission failure the user may just have fixed in system settings.
+        val obs = LifecycleEventObserver { _, e -> when (e) { Lifecycle.Event.ON_STOP -> voice.cancel(); Lifecycle.Event.ON_RESUME -> voice.onResume(); else -> {} } }
         lifecycle.addObserver(obs)
         onDispose { lifecycle.removeObserver(obs); voice.release() }
     }
