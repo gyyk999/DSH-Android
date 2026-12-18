@@ -141,7 +141,7 @@ object OfflineVoice {
             record = rec
             check(rec.state == AudioRecord.STATE_INITIALIZED) { "AudioRecord init failed" }
             rec.startRecording(); onReady()
-            val buf = ShortArray(1600) // 100 ms
+            val buf = ShortArray(800) // 50 ms: partials and endpoint land sooner
             var lastText = ""
             try {
                 while (!stopped) {
@@ -187,16 +187,20 @@ object OfflineVoice {
                 if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(rec.audioSessionId)?.apply { enabled = true } else null
             }.getOrNull()
             rec.startRecording(); onReady()
-            val buf = ShortArray(1600) // 100 ms
+            val buf = ShortArray(800) // 50 ms: partials and endpoint land sooner
             var stream = recognizer.createStream()
             var lastText = ""
+            var speechFrames = 0 // Silero VAD frames that heard real speech in this utterance
+            var peakLevel = 0f
             try {
                 while (!stopped) {
                     val n = rec.read(buf, 0, buf.size)
                     if (n <= 0) continue
                     val samples = FloatArray(n) { buf[it] / 32768f }
-                    onLevel(sqrt(samples.map { it * it }.average()).toFloat().coerceIn(0f, 1f))
+                    val level = sqrt(samples.map { it * it }.average()).toFloat().coerceIn(0f, 1f)
+                    onLevel(level); if (level > peakLevel) peakLevel = level
                     vad.acceptWaveform(samples)
+                    if (runCatching { vad.isSpeechDetected() }.getOrDefault(false)) speechFrames++
                     stream.acceptWaveform(samples, 16000)
                     while (recognizer.isReady(stream)) recognizer.decode(stream)
                     val text = recognizer.getResult(stream).text.trim()
@@ -206,7 +210,12 @@ object OfflineVoice {
                         while (recognizer.isReady(stream)) recognizer.decode(stream)
                         val final = recognizer.getResult(stream).text.trim().ifEmpty { lastText }
                         stream.release(); stream = recognizer.createStream(); lastText = ""
-                        if (final.isNotEmpty()) onUtterance(final)
+                        // Mis-trigger guard: the recogniser alone hallucinates on noise/TV.
+                        // Only an utterance the VAD also heard as speech (or a clearly loud one)
+                        // may become a command; segments are drained so they cannot pile up.
+                        val heardSpeech = speechFrames >= 2 || peakLevel >= 0.08f; speechFrames = 0; peakLevel = 0f
+                        runCatching { vad.clear() }
+                        if (final.isNotEmpty() && heardSpeech) onUtterance(final)
                     }
                 }
             } finally {
@@ -249,7 +258,7 @@ object OfflineVoice {
                     joiner = File(d, "joiner-epoch-99-avg-1.int8.onnx").path),
                 tokens = File(d, "tokens.txt").path, numThreads = 4, provider = "cpu"),
             endpointConfig = EndpointConfig(
-                rule1 = EndpointRule(false, 2.4f, 0f), rule2 = EndpointRule(true, 1.2f, 0f), rule3 = EndpointRule(false, 0f, 20f)),
+                rule1 = EndpointRule(false, 1.6f, 0f), rule2 = EndpointRule(true, 0.8f, 0f), rule3 = EndpointRule(false, 0f, 20f)), // rule2: 说完约0.8s自动确认,不再等1.2s
             enableEndpoint = true, decodingMethod = "greedy_search"))
         val vad = Vad(null, VadModelConfig(
             sileroVadModelConfig = SileroVadModelConfig(model = File(d, "silero_vad.onnx").path, threshold = 0.5f),

@@ -221,6 +221,8 @@ fun ComposerSlot(vm: ConversationController, composer: ComposerState, settings: 
         val text = prepare(composer.outgoingText(context))
         val images = composer.images.map { it.mime to it.base64 }
         composer.clear()
+        // Typing the next question during a voice call stops the old reply being read.
+        io.github.jackwener.dsh.feature.voice.VoiceCallController.get(context).onTypedSend(vm.id)
         vm.send(text, images, now = settings.busySend == io.github.jackwener.dsh.core.data.BusySend.Steer)
     }
     val voice = io.github.jackwener.dsh.feature.voice.rememberVoiceInput(composer) {

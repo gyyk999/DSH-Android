@@ -70,6 +70,33 @@ class VoiceCallTextTest {
         assertEquals(100, VoiceCallText.islandProgress(1f, true))
     }
 
+    @Test fun spokenReplyShort() {
+        // Filler opener dropped, point first.
+        assertEquals("已经打开微信了。", VoiceCallText.spokenReply("好的，已经打开微信了。"))
+        // Percent read as words, not symbols.
+        assertTrue(VoiceCallText.spokenReply("电量还剩 82%。").contains("百分之82"))
+        // Long essay -> first sentences + screen pointer, never the whole thing.
+        val long = (1..12).joinToString("") { "这是第${it}句比较长的说明文字用来凑长度。" }
+        val spoken = VoiceCallText.spokenReply(long)
+        assertTrue(spoken.length <= VoiceCallText.SPOKEN_MAX + 20)
+        assertTrue(spoken.endsWith("细节在屏幕上。"))
+        assertEquals("", VoiceCallText.spokenReply("```\ncode()\n```").replace("。代码略过，请看屏幕。", ""))
+    }
+
+    @Test fun noiseAndBargeIn() {
+        assertTrue(VoiceCallText.isNoiseUtterance("嗯"))
+        assertTrue(VoiceCallText.isNoiseUtterance("嗯嗯嗯"))
+        assertTrue(VoiceCallText.isNoiseUtterance("谢谢观看"))
+        assertFalse(VoiceCallText.isNoiseUtterance("打开微信"))
+        val queued = listOf("已经打开微信了。", "正在播放第一首歌。")
+        // User asking the next thing over the reply: barge in at partial time.
+        assertTrue(VoiceCallText.isBargeInPartial("把歌停了", queued))
+        // Our own voice coming back is not barge-in, whichever queued sentence it matches.
+        assertFalse(VoiceCallText.isBargeInPartial("正在播放", queued))
+        assertFalse(VoiceCallText.isBargeInPartial("嗯", queued))
+        assertTrue(VoiceCallText.isEchoOfAny("播放第一首", queued))
+    }
+
     @Test fun echo() {
         assertTrue(VoiceCallText.isEcho("已经打开了微信", "已经打开了微信。"))
         assertTrue(VoiceCallText.isEcho("打开了", "已经打开了微信"))

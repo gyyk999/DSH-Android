@@ -69,16 +69,25 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 
-/** System TTS (offline, free): reads assistant prose sentence by sentence. */
+/**
+ * System TTS (offline, free), Skydive-style: one short spoken reply at a time.
+ * A new reply replaces anything still queued from the previous one, and a new
+ * user turn (typed or spoken) flushes speech at once -- the old queue-everything
+ * behaviour kept reading the previous answer while the next question was asked.
+ */
 private class Speaker(context: Context, private val scope: CoroutineScope) {
     var speaking by mutableStateOf(false)
         private set
+    /** Sentence actually playing now (set on start, not on enqueue) for echo checks. */
     var currentText: String = ""
         private set
     var chineseMissing by mutableStateOf(false)
         private set
     private var ready = false
     private val pending = mutableListOf<String>()
+    /** Everything queued or playing, oldest first; echo checks run against all of it. */
+    private val queued = mutableListOf<Pair<String, String>>() // utterance id to sentence
+    val queuedTexts: List<String> get() = queued.map { it.second }
     private var seq = 0
     private val tts: TextToSpeech = TextToSpeech(context.applicationContext) { status ->
         scope.launch {
@@ -86,7 +95,20 @@ private class Speaker(context: Context, private val scope: CoroutineScope) {
             val r = tts.setLanguage(Locale.SIMPLIFIED_CHINESE)
             chineseMissing = r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED
             if (chineseMissing) tts.language = Locale.getDefault()
-            tts.setSpeechRate(1.05f)
+            // Most natural installed Chinese voice: highest quality, offline preferred
+            // (a network voice stalls mid-call), then lowest latency.
+            runCatching {
+                tts.voices?.filter { it.locale.language == "zh" }
+                    ?.sortedWith(compareByDescending<android.speech.tts.Voice> { it.quality }
+                        .thenBy { it.isNetworkConnectionRequired }.thenBy { it.latency })
+                    ?.firstOrNull()?.let { tts.voice = it }
+            }
+            tts.setSpeechRate(1.0f); tts.setPitch(1.0f)
+            runCatching {
+                tts.setAudioAttributes(AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+            }
             ready = true
             pending.forEach { enqueue(it) }; pending.clear()
         }
@@ -94,34 +116,51 @@ private class Speaker(context: Context, private val scope: CoroutineScope) {
 
     init {
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(id: String?) { scope.launch { speaking = true } }
-            override fun onDone(id: String?) { scope.launch { speaking = tts.isSpeaking; if (!speaking) currentText = "" } }
-            @Deprecated("deprecated") override fun onError(id: String?) { scope.launch { speaking = tts.isSpeaking } }
-            override fun onError(id: String?, code: Int) { scope.launch { speaking = tts.isSpeaking } }
+            override fun onStart(id: String?) { scope.launch {
+                speaking = true
+                currentText = queued.firstOrNull { it.first == id }?.second ?: currentText
+            } }
+            override fun onDone(id: String?) { scope.launch {
+                queued.removeAll { it.first == id }
+                speaking = queued.isNotEmpty() || tts.isSpeaking
+                if (!speaking) currentText = ""
+            } }
+            @Deprecated("deprecated") override fun onError(id: String?) { scope.launch {
+                queued.removeAll { it.first == id }; speaking = queued.isNotEmpty()
+            } }
+            override fun onError(id: String?, code: Int) { scope.launch {
+                queued.removeAll { it.first == id }; speaking = queued.isNotEmpty()
+            } }
         })
     }
 
-    fun speak(text: String) {
-        val clean = VoiceCallText.cleanForSpeech(text)
-        if (clean.isBlank()) return
-        val capped = if (clean.length > MAX_CHARS) clean.take(MAX_CHARS) + "。后面还有内容，请看屏幕。" else clean
-        VoiceCallText.sentences(capped).forEach { s -> if (ready) enqueue(s) else pending += s }
+    /** Speak one assistant reply, short form; stale queued speech is dropped first. */
+    fun speakReply(text: String) {
+        val spoken = VoiceCallText.spokenReply(text)
+        if (spoken.isBlank()) return
+        stop()
+        VoiceCallText.sentences(spoken).forEach { s -> if (ready) enqueue(s) else pending += s }
+    }
+
+    /** Short announcement (approval, error): replaces queued speech, never queues behind it. */
+    fun announce(text: String) {
+        stop()
+        if (ready) enqueue(text) else pending += text
     }
 
     private fun enqueue(sentence: String) {
-        currentText = sentence
+        val id = "vc${seq++}"
+        queued += id to sentence
         speaking = true
-        tts.speak(sentence, TextToSpeech.QUEUE_ADD, null, "vc${seq++}")
+        tts.speak(sentence, TextToSpeech.QUEUE_ADD, null, id)
     }
 
     fun stop() {
-        pending.clear(); currentText = ""; speaking = false
+        pending.clear(); queued.clear(); currentText = ""; speaking = false
         runCatching { tts.stop() }
     }
 
     fun shutdown() { stop(); runCatching { tts.shutdown() } }
-
-    companion object { const val MAX_CHARS = 500 }
 }
 
 /**
@@ -215,6 +254,11 @@ class VoiceCallController private constructor(private val appContext: Context) {
                         // 停 heard mid-sentence interrupts at once, without
                         // waiting for the endpoint silence.
                         if (VoiceCallText.isStopCommand(t) && speaking) onUtterance(t)
+                        // Any real speech over the reply stops the reply NOW, not at
+                        // the endpoint: asking the next question must not compete
+                        // with the previous answer still being read.
+                        else if (speaking && VoiceCallText.isBargeInPartial(t, speaker?.queuedTexts.orEmpty()))
+                            speaker?.stop()
                     } },
                     onUtterance = { t -> scope.launch { onUtterance(t) } })
             }.onFailure { e ->
@@ -223,6 +267,11 @@ class VoiceCallController private constructor(private val appContext: Context) {
                 }
             }
         }
+    }
+
+    /** Typed send in this conversation while the call is up: stop reading the old reply at once. */
+    fun onTypedSend(id: String?) {
+        if (active && id != null && id == sessionId) speaker?.stop()
     }
 
     fun end() {
@@ -256,7 +305,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
                 val live = vm.live.value
                 val now = System.currentTimeMillis()
                 val userSpeaking = VoiceCallText.isUserSpeaking(
-                    partial, VoiceCallText.isEcho(partial, speaker?.currentText.orEmpty()),
+                    partial, VoiceCallText.isEchoOfAny(partial, speaker?.queuedTexts.orEmpty()),
                     speaking, level, if (lastLoudAt == 0L) Long.MAX_VALUE else now - lastLoudAt)
                 if (userSpeaking) frame++
                 val wave = VoiceCallText.wave(level, frame)
@@ -292,17 +341,21 @@ class VoiceCallController private constructor(private val appContext: Context) {
                     if (e.seq <= baselineSeq) continue
                     baselineSeq = maxOf(baselineSeq, e.seq)
                     when (e.type) {
+                        // A new user turn -- typed in the composer or spoken -- ends
+                        // whatever the previous reply was still saying. This is the
+                        // typed-path half of the sync fix; voice barges in on partial.
+                        "user/message" -> speaker?.stop()
                         "assistant/message" -> {
                             val text = textOf(e.data.o("message")?.get("content"))
-                            if (text.isNotBlank()) { lastReply = text; speaker?.speak(text) }
+                            if (text.isNotBlank()) { lastReply = text; speaker?.speakReply(text) }
                         }
-                        "app/error" -> speaker?.speak("出错了，请看屏幕。")
+                        "app/error" -> speaker?.announce("出错了，请看屏幕。")
                     }
                 }
                 val pendingKey = live.approval?.requestKey ?: live.permission?.requestKey ?: live.takeover?.requestKey
                 if (pendingKey != null && pendingKey != announcedApproval) {
                     announcedApproval = pendingKey
-                    speaker?.speak("需要你确认，请看屏幕点一下。")
+                    speaker?.announce("需要你确认，请看屏幕点一下。")
                 }
                 if (pendingKey == null) announcedApproval = null
             }
@@ -317,6 +370,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
         val now = System.currentTimeMillis()
         if (text == lastUtterance && now - lastUtteranceAt < 1500) return // recogniser double-fire
         lastUtterance = text; lastUtteranceAt = now
+        if (VoiceCallText.isNoiseUtterance(text)) return // filler / hallucination, not a command
         val vm = vm ?: return
         val live = vm.live.value
         // 停/等一下: stop speech, the run and any queued action, whatever the state.
@@ -329,12 +383,12 @@ class VoiceCallController private constructor(private val appContext: Context) {
         }
         if (speaking) {
             // Hearing our own TTS is not barge-in; anything else is.
-            if (VoiceCallText.isEcho(text, speaker?.currentText.orEmpty())) return
+            if (VoiceCallText.isEchoOfAny(text, speaker?.queuedTexts.orEmpty())) return
             speaker?.stop()
         }
         if (VoiceCallText.looksSensitive(text)) {
             note = "密码/验证码不要语音输入，请在屏幕上自己填"
-            speaker?.speak("密码和验证码请自己在屏幕上填。")
+            speaker?.announce("密码和验证码请自己在屏幕上填。")
             return
         }
         if (live.hasPendingRequest) {

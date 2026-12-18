@@ -60,7 +60,7 @@ object VoiceCallText {
             if (ch in "。！？!?；;\n" || (ch == '.' && cur.length > 12)) {
                 cur.toString().trim().takeIf { it.isNotEmpty() }?.let(out::add)
                 cur.clear()
-            } else if (cur.length >= 90 && ch in "，,、") {
+            } else if (cur.length >= 48 && ch in "，,、") { // breath-sized chunks read more naturally
                 cur.toString().trim().takeIf { it.isNotEmpty() }?.let(out::add)
                 cur.clear()
             }
@@ -82,6 +82,72 @@ object VoiceCallText {
         val shared = h.count { it in s }
         return shared.toFloat() / h.length >= 0.8f
     }
+
+    // ---- Skydive-style spoken replies: short, spoken, never a read-aloud essay ----
+
+    /** Chatty openers that add nothing when spoken; the reply should start with the point. */
+    private val FILLER_OPENERS = listOf(
+        "好的，", "好的。", "好，", "当然，", "当然可以，", "没问题，", "没问题。", "可以的，",
+        "我来帮你", "让我来", "接下来，", "首先，", "总的来说，", "综上所述，",
+    )
+
+    /**
+     * What the call actually says for one assistant message. A voice agent confirms and
+     * reports in one or two short spoken sentences; the full text stays on screen. Long
+     * replies are cut to the first sentences (~150 chars) plus a pointer to the screen,
+     * instead of reading a 500-char essay while the user is already asking the next thing.
+     */
+    fun spokenReply(md: String): String {
+        var clean = cleanForSpeech(md)
+        if (clean.isBlank()) return ""
+        for (f in FILLER_OPENERS) if (clean.startsWith(f)) { clean = clean.removePrefix(f).trimStart(); break }
+        clean = clean.replace(Regex("[\\uD83C-\\uDBFF\\uDC00-\\uDFFF\\u2600-\\u27BF\\uFE0F]"), "")
+            .replace("→", "到").replace("~", "到").replace("％", "百分之")
+            .replace(Regex("(\\d+(?:\\.\\d+)?)%"), "百分之$1")
+            .replace(Regex("\\s+"), " ").trim()
+        if (clean.length <= SPOKEN_MAX) return clean
+        val kept = StringBuilder()
+        for (s in sentences(clean)) {
+            if (kept.isNotEmpty() && kept.length + s.length > SPOKEN_MAX) break
+            kept.append(s)
+            if (kept.length >= SPOKEN_MAX) break
+        }
+        val head = kept.toString().trim().ifEmpty { clean.take(SPOKEN_MAX) }
+        return head + "细节在屏幕上。"
+    }
+
+    /** ~15 seconds of speech; past that the user has stopped listening anyway. */
+    const val SPOKEN_MAX = 150
+
+    /** Fillers / ASR hallucinations that must never become a command. */
+    private val NOISE = setOf(
+        "嗯", "啊", "哦", "呃", "唔", "嗯嗯", "啊啊", "谢谢观看", "请订阅", "字幕", "拜拜",
+        "the", "you", "thankyou", "thanksforwatching",
+    )
+
+    /** True for filler-only or hallucinated utterances (ambient noise, TV, a cough). */
+    fun isNoiseUtterance(text: String): Boolean {
+        val n = normalize(text)
+        if (n.isEmpty()) return true
+        if (n in NOISE) return true
+        // One repeated syllable ("嗯嗯嗯嗯") is not an instruction.
+        return n.length >= 3 && n.all { it == n[0] }
+    }
+
+    /**
+     * True when a partial heard over the TTS is the user barging in, so speech stops at
+     * once instead of after the endpoint silence. Two real characters that are not our
+     * own echo and not filler; stop words are handled separately and fire even shorter.
+     */
+    fun isBargeInPartial(partial: String, speakingTexts: List<String>): Boolean {
+        val n = normalize(partial)
+        if (n.length < 2 || isNoiseUtterance(partial)) return false
+        return speakingTexts.none { isEcho(partial, it) }
+    }
+
+    /** Echo against everything queued to be read, not just the sentence playing now. */
+    fun isEchoOfAny(heard: String, speakingTexts: List<String>): Boolean =
+        speakingTexts.any { isEcho(heard, it) }
 
     // ---- Call island (灵动岛) ----
 
