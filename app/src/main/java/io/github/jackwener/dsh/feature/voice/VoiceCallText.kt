@@ -58,7 +58,7 @@ object VoiceCallText {
         s = s.replace(Regex("\\s+"), " ")
         s = s.replace(Regex("([。！？!?；;])\\1+"), "$1")
         s = s.replace(Regex("。([，。！？!?；;])"), "$1")
-        return s.trim().trim('。', '，', ' ')
+        return s.trim().trimStart('。', '，', ' ')
     }
 
     /**
@@ -143,9 +143,9 @@ object VoiceCallText {
             .replace("已完成", "完成了").replace("正在为你", "正在")
             .replace("请稍等片刻", "稍等一下").replace("请稍候", "稍等一下")
             .replace("请稍等", "稍等一下")
-            .replace(Regex("你(?:可以)?随时告诉我是否需要切换(.+?)。"), "要切$1吗？")
+            .replace(Regex("你(?:可以)?随时告诉我是否需要切换(.+?)[。]?$"), "要切$1吗？")
             .replace(Regex("你(?:可以)?随时告诉我是否需要"), "要不要")
-            .replace(Regex("是否需要(.+?)。"), "要不要$1？")
+            .replace(Regex("是否需要(.+?)[。]?$"), "要不要$1？")
             .replace(Regex("是否需要"), "要不要").replace("是否", "是不是")
             .replace("请告诉我", "跟我说").replace("随时告诉我", "跟我说")
             .replace("如需", "需要的话").replace("无法", "没法")
