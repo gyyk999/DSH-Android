@@ -93,13 +93,11 @@ fun ModeChip(
         DMenu(open, { onOpen(false) }) {
             MenuSectionTitle(stringResource(R.string.mode_menu_title))
             if (locked) {
-                MenuItem(label, { onOpen(false) }, ModeUi.icon(mode), ModeUi.summary(mode), selected = true)
-                Text(stringResource(R.string.mode_locked), Modifier.widthIn(max = 280.dp).padding(horizontal = 12.dp, vertical = 8.dp), style = DshType.xxs12, color = c.labelCaption)
+                MenuItem(label, { onOpen(false) }, ModeUi.icon(mode), selected = true)
             } else {
                 modes.forEach { m ->
-                    MenuItem(ModeUi.name(m), { onOpen(false); onMode(m.id) }, ModeUi.icon(m), ModeUi.summary(m), selected = m.id == mode.id)
+                    MenuItem(ModeUi.name(m), { onOpen(false); onMode(m.id) }, ModeUi.icon(m), selected = m.id == mode.id)
                 }
-                Text(stringResource(R.string.mode_menu_hint), Modifier.widthIn(max = 280.dp).padding(horizontal = 12.dp, vertical = 8.dp), style = DshType.xxs12, color = c.labelCaption)
             }
             onManage?.let {
                 MenuDivider()

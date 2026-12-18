@@ -340,17 +340,6 @@ fun Composer(
                     MenuSectionTitle(stringResource(R.string.menu_add))
                     MenuItem(stringResource(R.string.menu_image), { close(); pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, R.drawable.dsw_fullscreen_outline)
                     MenuItem(stringResource(R.string.menu_file), { close(); pickFile.launch(arrayOf("*/*")) }, R.drawable.dsw_paperclip_outline)
-                    MenuDivider()
-                    MenuSectionTitle(stringResource(R.string.menu_commands))
-                    if (showChips) {
-                        MenuItem(stringResource(R.string.cmd_permission), { close(); presetOpen = true }, R.drawable.dsw_shield_outline, stringResource(R.string.cmd_permission_desc))
-                        if (mode != null) MenuItem(stringResource(R.string.mode_menu_title), { close(); modeOpen = true }, ModeUi.icon(mode),
-                            if (modeLocked) stringResource(R.string.mode_locked) else stringResource(R.string.mode_menu_hint))
-                        MenuItem(stringResource(R.string.cmd_model), { close(); modelOpen = true }, R.drawable.dsw_data_outline, stringResource(R.string.cmd_model_desc))
-                    }
-                    actions.onNewSession?.let { MenuItem(stringResource(R.string.new_session), { close(); it() }, R.drawable.dsw_new_chat_outline) }
-                    actions.onTrajectory?.let { MenuItem(stringResource(R.string.view_trajectory), { close(); it() }, R.drawable.dsw_inspect_outline, stringResource(R.string.cmd_trajectory_desc)) }
-                    actions.onAutomation?.let { MenuItem(stringResource(R.string.automation), { close(); it() }, R.drawable.dsw_clock_outline) }
                 }
             }
             if (showChips) Box {
@@ -364,7 +353,7 @@ fun Composer(
                         MenuItem(stringResource(PresetUi.label(p)), {
                             presetOpen = false
                             if (p == PermissionPreset.Full && preset != PermissionPreset.Full) confirmFull = true else onPreset(p)
-                        }, PresetUi.icon(p), stringResource(PresetUi.desc(p)), selected = p == preset)
+                        }, PresetUi.icon(p), selected = p == preset)
                     }
                 }
             }
