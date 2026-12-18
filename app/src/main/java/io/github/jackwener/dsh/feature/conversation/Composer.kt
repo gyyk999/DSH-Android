@@ -389,7 +389,7 @@ fun Composer(
                     val shown = listed.map { p -> p to p.models.filter { m -> ModelSearch.matches(q, m, p.displayName(m), p.name) } }.filter { it.second.isNotEmpty() }
                     if (deepseek.isNotEmpty()) MenuSectionTitle("DeepSeek")
                     deepseek.forEachIndexed { i, (id, label) ->
-                        ModelMenuRow(id, label, null, null, null, model.isDeepSeek && id == model.model, divider = i < deepseek.lastIndex) { modelOpen = false; onModel("", id) }
+                        ModelMenuRow(id, label, null, null, null, model.isDeepSeek && id == model.model, divider = i < deepseek.lastIndex, effort = effort, onEffort = { e -> onModel("", id); onEffort(e) }) { modelOpen = false; onModel("", id) }
                     }
                     shown.forEachIndexed { i, (p, models) ->
                         if (deepseek.isNotEmpty() || i > 0) MenuDivider()
@@ -401,11 +401,6 @@ fun Composer(
                         }
                     }
                     if (deepseek.isEmpty() && shown.isEmpty()) MenuItem(stringResource(R.string.search_models_none), {}, enabled = false)
-                    if (model.isDeepSeek) {
-                        MenuDivider()
-                        MenuSectionTitle(stringResource(R.string.effort))
-                        Effort.entries.forEach { e -> MenuItem(e.label, { modelOpen = false; onEffort(e) }, null, stringResource(effortDesc(e)), selected = e == effort) }
-                    }
                     if (reasoningMenu != null) {
                         MenuDivider()
                         MenuSectionTitle(stringResource(R.string.effort))
@@ -682,6 +677,8 @@ private fun ModelMenuRow(
     multiplier: Double?,
     selected: Boolean,
     divider: Boolean = false,
+    effort: Effort? = null,
+    onEffort: ((Effort) -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val c = Dsh.colors
@@ -697,6 +694,13 @@ private fun ModelMenuRow(
             ModelBrandIcon(id, name, iconSize = 24.dp)
             Text(name, Modifier.weight(1f), style = DshType.s14m.copy(lineHeight = 19.sp), color = c.labelPrimary,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (effort != null && onEffort != null) Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                Effort.entries.forEach { e ->
+                    Text(e.label, Modifier.clip(Radius.sm).background(if (e == effort) c.selector else Color.Transparent)
+                        .pressable({ onEffort(e) }, Radius.sm).padding(horizontal = 5.dp, vertical = 3.dp),
+                        style = DshType.xxs12, color = if (e == effort) c.labelPrimary else c.labelCaption, maxLines = 1)
+                }
+            }
             if (badgeLabel != null) ModelBadgeChip(badgeLabel, badgeColor)
             if (multiplier != null) Text(formatMultiplier(multiplier), style = DshType.xs13.copy(lineHeight = 19.sp), color = c.labelTertiary, maxLines = 1)
             Box(Modifier.width(18.dp), contentAlignment = Alignment.Center) {
