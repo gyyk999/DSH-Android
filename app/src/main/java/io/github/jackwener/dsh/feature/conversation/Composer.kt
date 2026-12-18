@@ -37,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -86,10 +87,10 @@ import io.github.jackwener.dsh.core.session.todoDockMode
 import io.github.jackwener.dsh.core.provider.ModelReasoning
 import io.github.jackwener.dsh.core.provider.ProviderConfig
 import io.github.jackwener.dsh.core.provider.ReasoningLevels
+import io.github.jackwener.dsh.core.designsystem.AnchoredMenu
 import io.github.jackwener.dsh.core.designsystem.Chevron
 import io.github.jackwener.dsh.core.designsystem.DIcon
 import io.github.jackwener.dsh.core.designsystem.DInput
-import io.github.jackwener.dsh.core.designsystem.DMenu
 import io.github.jackwener.dsh.core.designsystem.Dsh
 import io.github.jackwener.dsh.core.designsystem.DshType
 import io.github.jackwener.dsh.core.designsystem.Fmt
@@ -254,6 +255,14 @@ fun Composer(
     var modelQuery by remember { mutableStateOf("") }
     androidx.compose.runtime.LaunchedEffect(modelOpen) { if (!modelOpen) modelQuery = "" }
     var modeOpen by remember { mutableStateOf(false) }
+    // Toggle guard: these popups are non-focusable, so tapping the chip while
+    // its menu is open first dismisses (outside tap) and then delivers the
+    // chip click, which used to reopen it. A chip tap right after a dismiss
+    // is that same tap: stay closed. Item picks close directly, not via
+    // onDismiss, so reopening after a pick is not delayed.
+    var plusDismissAt by remember { mutableLongStateOf(0L) }
+    var presetDismissAt by remember { mutableLongStateOf(0L) }
+    var modelDismissAt by remember { mutableLongStateOf(0L) }
     var confirmFull by remember { mutableStateOf(false) }
     val settled = rememberSettled()
     val focus = remember { androidx.compose.ui.focus.FocusRequester() }
@@ -336,10 +345,13 @@ fun Composer(
         val narrow = maxWidth < 400.dp
         Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Box {
-                Box(Modifier.size(28.dp).clip(CircleShape).background(c.selector).pressable({ if (settled()) plusOpen = true }, CircleShape), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(28.dp).clip(CircleShape).background(c.selector).pressable({ if (settled()) {
+                        if (plusOpen || slashOpen) { plusOpen = false; slashOpen = false; if (state.text == "/") state.text = "" }
+                        else if (android.os.SystemClock.uptimeMillis() - plusDismissAt > 300) plusOpen = true
+                    } }, CircleShape), contentAlignment = Alignment.Center) {
                     DIcon(R.drawable.dsw_plus_outline, size = 14.dp, tint = c.labelPrimary, contentDescription = stringResource(R.string.plus_hint))
                 }
-                DMenu(plusOpen || slashOpen, { plusOpen = false; slashOpen = false; if (state.text == "/") state.text = "" }, focusable = false) {
+                AnchoredMenu(plusOpen || slashOpen, { plusDismissAt = android.os.SystemClock.uptimeMillis(); plusOpen = false; slashOpen = false; if (state.text == "/") state.text = "" }) {
                     val close = { plusOpen = false; slashOpen = false; if (state.text == "/") state.text = "" }
                     MenuSectionTitle(stringResource(R.string.menu_add))
                     MenuItem(stringResource(R.string.menu_image), { close(); pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, R.drawable.dsw_fullscreen_outline)
@@ -349,10 +361,13 @@ fun Composer(
             if (showChips) Box {
                 // Full access is marked by the warn tone; on narrow screens every mode is icon-only.
                 val full = preset == PermissionPreset.Full
-                Chip(PresetUi.icon(preset), if (narrow) null else stringResource(PresetUi.label(preset)), { if (settled()) presetOpen = true },
+                Chip(PresetUi.icon(preset), if (narrow) null else stringResource(PresetUi.label(preset)), { if (settled()) {
+                        if (presetOpen) presetOpen = false
+                        else if (android.os.SystemClock.uptimeMillis() - presetDismissAt > 300) presetOpen = true
+                    } },
                     description = stringResource(R.string.permission_chip_desc, stringResource(PresetUi.label(preset))),
                     tint = if (full) c.warnLabel else c.labelSecondary, background = if (full) c.warnTertiary else Color.Transparent)
-                DMenu(presetOpen, { presetOpen = false }, focusable = false) {
+                AnchoredMenu(presetOpen, { presetDismissAt = android.os.SystemClock.uptimeMillis(); presetOpen = false }) {
                     PermissionPreset.entries.forEach { p ->
                         MenuItem(stringResource(PresetUi.label(p)), {
                             presetOpen = false
@@ -372,7 +387,10 @@ fun Composer(
                 val effortLabel = if (model.isDeepSeek) effort.label
                     else reasoning?.let { r -> r.level(ReasoningLevels.effective(r, reasoningChoice) ?: r.default)?.name }.orEmpty()
                 val modelDesc = stringResource(R.string.model_chip_desc, model.label, effortLabel)
-                Row(Modifier.heightIn(min = 28.dp).widthIn(max = 200.dp).clip(Radius.sm).pressable({ if (settled()) modelOpen = true }, Radius.sm)
+                Row(Modifier.heightIn(min = 28.dp).widthIn(max = 200.dp).clip(Radius.sm).pressable({ if (settled()) {
+                        if (modelOpen) modelOpen = false
+                        else if (android.os.SystemClock.uptimeMillis() - modelDismissAt > 300) modelOpen = true
+                    } }, Radius.sm)
                     .semantics(mergeDescendants = true) { contentDescription = modelDesc }.padding(start = 6.dp, end = 2.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Text(model.label.removePrefix("DeepSeek-"), Modifier.weight(1f, fill = false), style = DshType.xs13m, color = c.labelSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -382,7 +400,7 @@ fun Composer(
                     }
                     Chevron(Modifier.padding(start = 2.dp), size = 12.dp)
                 }
-                ModelMenuPopup(modelOpen, { modelOpen = false }, focusable = ModelSearch.shown(Models.size + providers.filter { it.enabled && it.models.isNotEmpty() }.sumOf { it.models.size })) {
+                ModelMenuPopup(modelOpen, { modelDismissAt = android.os.SystemClock.uptimeMillis(); modelOpen = false }, focusable = ModelSearch.shown(Models.size + providers.filter { it.enabled && it.models.isNotEmpty() }.sumOf { it.models.size })) {
                     val listed = providers.filter { it.enabled && it.models.isNotEmpty() }
                     // A long list (many third-party models) gets a search field: model id, display name or provider.
                     val searchable = ModelSearch.shown(Models.size + listed.sumOf { it.models.size })
@@ -482,10 +500,14 @@ fun SendButton(running: Boolean, empty: Boolean, onSend: () -> Unit, onStop: () 
 fun ContextRing(tokens: Long, window: Long, source: io.github.jackwener.dsh.core.provider.LimitSource? = null) {
     val c = Dsh.colors
     var open by remember { mutableStateOf(false) }
+    var dismissAt by remember { mutableLongStateOf(0L) }
     val frac = (tokens.toFloat() / window).coerceIn(0f, 1f)
     val pct = (frac * 100).toInt().coerceAtLeast(if (tokens > 0) 1 else 0)
     Box {
-        Row(Modifier.height(28.dp).clip(Radius.sm).pressable({ open = true }, Radius.sm).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.height(28.dp).clip(Radius.sm).pressable({
+                if (open) open = false
+                else if (android.os.SystemClock.uptimeMillis() - dismissAt > 300) open = true
+            }, Radius.sm).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Canvas(Modifier.size(14.dp)) {
                 val sw = 2.dp.toPx(); val r = 5.5.dp.toPx()
                 val tl = Offset(center.x - r, center.y - r); val sz = Size(r * 2, r * 2)
@@ -511,7 +533,7 @@ fun ContextRing(tokens: Long, window: Long, source: io.github.jackwener.dsh.core
                     }
                 }
             }
-            Popup(popupPositionProvider = provider, onDismissRequest = { open = false },
+            Popup(popupPositionProvider = provider, onDismissRequest = { dismissAt = android.os.SystemClock.uptimeMillis(); open = false },
                 properties = PopupProperties(focusable = false)) {
             Column(Modifier.width(260.dp).shadow(8.dp, Radius.lg).clip(Radius.lg)
                 .background(if (c.isDark) Color(0xFF303136) else Color(0xFFF8F9FA))

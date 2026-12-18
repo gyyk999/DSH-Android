@@ -944,6 +944,9 @@
     <string name="wb_credits">积分余额：%1$s</string>
     <string name="wb_credits_short">积分 %1$s</string>
     <string name="wb_credits_error">积分读取失败：%1$s</string>
+    <string name="wb_credits_expiry">最近过期：%1$s</string>
+    <string name="wb_credits_today_used">今日消耗积分：%1$s</string>
+    <string name="wb_none">暂无</string>
     <string name="wb_checked_in">今日已签到</string>
     <string name="wb_not_checked_in">今日未签到</string>
     <string name="wb_checkin">签到</string>

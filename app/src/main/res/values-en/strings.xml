@@ -944,6 +944,9 @@
     <string name="wb_credits">Credit balance: %1$s</string>
     <string name="wb_credits_short">credits %1$s</string>
     <string name="wb_credits_error">Credits unavailable: %1$s</string>
+    <string name="wb_credits_expiry">Nearest expiry: %1$s</string>
+    <string name="wb_credits_today_used">Credits used today: %1$s</string>
+    <string name="wb_none">n/a</string>
     <string name="wb_checked_in">Checked in today</string>
     <string name="wb_not_checked_in">Not checked in today</string>
     <string name="wb_checkin">Check in</string>

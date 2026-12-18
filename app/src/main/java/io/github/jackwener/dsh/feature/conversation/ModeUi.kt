@@ -9,6 +9,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.foundation.layout.Box
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -20,9 +24,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.jackwener.dsh.R
+import io.github.jackwener.dsh.core.designsystem.AnchoredMenu
 import io.github.jackwener.dsh.core.designsystem.Chevron
 import io.github.jackwener.dsh.core.designsystem.DIcon
-import io.github.jackwener.dsh.core.designsystem.DMenu
 import io.github.jackwener.dsh.core.designsystem.Dsh
 import io.github.jackwener.dsh.core.designsystem.DshType
 import io.github.jackwener.dsh.core.designsystem.MenuDivider
@@ -77,10 +81,15 @@ fun ModeChip(
     settled: () -> Boolean,
 ) {
     val c = Dsh.colors
+    // Same toggle guard as the other composer menus (see Composer).
+    var dismissAt by remember { mutableLongStateOf(0L) }
     val label = ModeUi.name(mode)
     val desc = stringResource(R.string.mode_chip_desc, label)
     Box {
-        Row(Modifier.heightIn(min = 28.dp).widthIn(max = 140.dp).clip(Radius.sm).pressable({ if (settled()) onOpen(true) }, Radius.sm)
+        Row(Modifier.heightIn(min = 28.dp).widthIn(max = 140.dp).clip(Radius.sm).pressable({ if (settled()) {
+            if (open) onOpen(false)
+            else if (android.os.SystemClock.uptimeMillis() - dismissAt > 300) onOpen(true)
+        } }, Radius.sm)
             .semantics(mergeDescendants = true) { contentDescription = desc }.padding(start = 6.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             DIcon(ModeUi.icon(mode), size = 14.dp, tint = c.labelSecondary)
             // The default mode stays icon-only so the toolbar looks as before for most conversations.
@@ -90,7 +99,7 @@ fun ModeChip(
             }
             if (!locked) Chevron(Modifier.padding(start = 2.dp), size = 12.dp)
         }
-        DMenu(open, { onOpen(false) }, focusable = false) {
+        AnchoredMenu(open, { dismissAt = android.os.SystemClock.uptimeMillis(); onOpen(false) }) {
             MenuSectionTitle(stringResource(R.string.mode_menu_title))
             if (locked) {
                 MenuItem(label, { onOpen(false) }, ModeUi.icon(mode), selected = true)

@@ -75,6 +75,14 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -358,6 +366,46 @@ fun DMenu(
         tonalElevation = 0.dp, shadowElevation = 8.dp,
         border = androidx.compose.foundation.BorderStroke(Hairline, c.borderL2), content = content,
     )
+}
+
+/**
+ * Menu popup anchored above its chip: bottom edge sits 8 dp above the anchor's
+ * top, left edge aligned with the anchor (clamped to a 12 dp screen margin).
+ * Material DropdownMenu flipped with its own margins, so composer menus sat
+ * higher than the context/model popups and looked offset; every composer
+ * popup now shares this baseline. Non-focusable keeps the keyboard up;
+ * outside taps still dismiss.
+ */
+@Composable
+fun AnchoredMenu(
+    expanded: Boolean, onDismiss: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    if (!expanded) return
+    val c = Dsh.colors
+    val density = LocalDensity.current
+    val marginPx = with(density) { 12.dp.roundToPx() }
+    val gapPx = with(density) { 8.dp.roundToPx() }
+    val provider = remember(marginPx, gapPx) {
+        object : PopupPositionProvider {
+            override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize): IntOffset {
+                val x = anchorBounds.left.coerceIn(marginPx, maxOf(marginPx, windowSize.width - popupContentSize.width - marginPx))
+                val y = (anchorBounds.top - popupContentSize.height - gapPx).coerceAtLeast(marginPx)
+                return IntOffset(x, y)
+            }
+        }
+    }
+    Popup(popupPositionProvider = provider, onDismissRequest = onDismiss,
+        properties = PopupProperties(focusable = false)) {
+        Column(
+            Modifier.widthIn(min = 200.dp, max = 280.dp)
+                .shadow(8.dp, Radius.lg).clip(Radius.lg)
+                .background(if (c.isDark) Color(0xFF303136) else Color(0xFFF8F9FA))
+                .border(Hairline, c.borderL2, Radius.lg)
+                .padding(horizontal = 4.dp, vertical = 4.dp),
+            content = content,
+        )
+    }
 }
 
 @Composable

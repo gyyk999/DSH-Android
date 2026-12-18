@@ -759,6 +759,32 @@ private fun WorkBuddySection(vm: SettingsViewModel) {
                     else str(doc, "creditsError")?.let {
                         Text(stringResource(R.string.wb_credits_error, it), style = DshType.body, color = Dsh.colors.labelSecondary)
                     }
+                    if (credits != null) {
+                        // Nearest credit expiry (one-off package expiry or a
+                        // monthly reset, whichever lands first) from the
+                        // plugin's credits answer; absent = not read, shown
+                        // as 暂无 rather than invented.
+                        val nextExpiry = obj(credits["nextExpiry"])
+                        val candidates = listOfNotNull(
+                            num(nextExpiry, "atMs")?.let { it to num(nextExpiry, "amount") },
+                            num(credits, "nearestExpiryMs")?.let { it to num(credits, "expiringSoon") },
+                            num(credits, "nearestResetMs")?.let { it to num(credits, "resettingSoon") },
+                        ).filter { it.first > 0 }
+                        val nearest = candidates.minByOrNull { it.first }
+                        val expiryText = if (nearest == null) stringResource(R.string.wb_none) else {
+                            val date = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault())
+                                .format(java.util.Date(nearest.first.toLong()))
+                            val amount = nearest.second?.takeIf { it > 0 }
+                            if (amount == null) date else date + "（" + context.getString(R.string.wb_credits_short,
+                                if (amount % 1.0 == 0.0) amount.toLong().toString() else "%.2f".format(amount)) + "）"
+                        }
+                        Text(stringResource(R.string.wb_credits_expiry, expiryText), style = DshType.body, color = Dsh.colors.labelPrimary)
+                        // The plugin/account API exposes no today-consumed
+                        // figure (check-in todayCredit is credit earned, not
+                        // spent), so this stays 暂无 until it does.
+                        Text(stringResource(R.string.wb_credits_today_used, stringResource(R.string.wb_none)),
+                            style = DshType.body, color = Dsh.colors.labelPrimary)
+                    }
                     val checkin = obj(doc?.get("checkin"))
                     val checked = str(checkin, "todayCheckedIn") == "true"
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

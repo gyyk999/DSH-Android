@@ -211,7 +211,15 @@ export function apply(ctx, config = {}) {
       status: doc.status,
       accountName: doc.accountName ?? '',
       message: doc.message,
-      credits: doc.credits ? { total: doc.credits.total, expiringSoon: doc.credits.expiringSoon } : undefined,
+      credits: doc.credits ? {
+        total: doc.credits.total, expiringSoon: doc.credits.expiringSoon,
+        // Nearest expiry (amount + instant) and monthly reset, when the
+        // plugin read them; absent fields stay absent, never invented.
+        ...(doc.credits.nearestExpiryMs === undefined ? {} : { nearestExpiryMs: doc.credits.nearestExpiryMs }),
+        ...(doc.credits.nextExpiry === undefined ? {} : { nextExpiry: doc.credits.nextExpiry }),
+        ...(doc.credits.resettingSoon === undefined ? {} : { resettingSoon: doc.credits.resettingSoon }),
+        ...(doc.credits.nearestResetMs === undefined ? {} : { nearestResetMs: doc.credits.nearestResetMs }),
+      } : undefined,
       creditsError: doc.creditsError,
       checkin: doc.checkin ? { todayCheckedIn: doc.checkin.todayCheckedIn === true, active: doc.checkin.active !== false } : undefined,
       checkinError: doc.checkinError,

@@ -55,7 +55,6 @@ import io.github.jackwener.dsh.core.designsystem.ModelBrandIcon
 import io.github.jackwener.dsh.core.designsystem.formatMultiplier
 import io.github.jackwener.dsh.core.designsystem.Radius
 import io.github.jackwener.dsh.core.designsystem.SettingsCard
-import io.github.jackwener.dsh.core.designsystem.SettingsGroupTitle
 import io.github.jackwener.dsh.core.designsystem.SettingsRow
 import io.github.jackwener.dsh.core.designsystem.Tag
 import io.github.jackwener.dsh.core.designsystem.Tone
@@ -137,9 +136,10 @@ fun WorkBuddyModelsCard(
         }
     }
 
-    SettingsGroupTitle(stringResource(R.string.wb_models))
-    Row(Modifier.fillMaxWidth().padding(start = 4.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Spacer(Modifier.weight(1f))
+    // Title and manage button share one row; the description text that used
+    // to fill the left of the button row is gone, so no blank row remains.
+    Row(Modifier.fillMaxWidth().padding(start = 4.dp, top = 20.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(stringResource(R.string.wb_models), Modifier.weight(1f), style = DshType.xs13m, color = c.labelTertiary)
         DButton(stringResource(if (manage) R.string.wb_manage_done else R.string.wb_manage), { manage = !manage },
             variant = BtnVariant.Outline, size = BtnSize.Sm)
     }
