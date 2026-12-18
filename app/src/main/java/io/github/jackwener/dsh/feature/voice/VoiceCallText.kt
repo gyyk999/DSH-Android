@@ -228,8 +228,8 @@ object VoiceCallText {
                     items.drop(1).dropLast(1).map { "$it。" }
             else -> {
                 val shown = items.take(4).map { title(it) }
-                "主要包括：" + shown.joinToString("；") + "。" +
-                    if (items.size > shown.size) "其余在屏幕上，说继续我接着念。" else "" to
+                ("主要包括：" + shown.joinToString("；") + "。" +
+                    if (items.size > shown.size) "其余在屏幕上，说继续我接着念。" else "") to
                     items.drop(shown.size).map { "$it。" }
             }
         }
