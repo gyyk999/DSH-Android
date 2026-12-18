@@ -186,7 +186,7 @@ object VoiceCallText {
         // then the full screen version. Speak the oral lead (it was written
         // for the ear), keep the rest resumable. Risky lines in the body are
         // never left unspoken.
-        val paras = md.trim().split(Regex("\n\s*\n"), limit = 2)
+        val paras = md.trim().split(Regex("""\n\s*\n"""), limit = 2)
         if (paras.size == 2) {
             val oralClean = cleanForSpeech(paras[0])
             val oralCap = (170 * detailScale).toInt().coerceIn(70, 260)
