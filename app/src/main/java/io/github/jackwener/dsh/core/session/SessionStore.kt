@@ -543,6 +543,8 @@ class SessionStore @Inject constructor(
 
     private suspend fun stopEngine() {
         val running = states.values.map { it.value }.filter { it.running }.map { it.sessionId }.toSet()
+        // No queued screen/app action may land after the user stopped.
+        running.forEach { capabilities.onUserStop(it) }
         stopping = true
         try { engine.stop() } finally { stopping = false }
         cancelPending()

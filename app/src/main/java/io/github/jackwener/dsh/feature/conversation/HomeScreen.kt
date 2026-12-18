@@ -115,6 +115,16 @@ private fun ConversationPane(vm: HomeViewModel, onMenu: () -> Unit, onSettings: 
     val view by vm.view.collectAsStateWithLifecycle()
     val prefill by vm.prefill.collectAsStateWithLifecycle()
     val composer = rememberComposerState(live.sessionId)
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val call = remember { io.github.jackwener.dsh.feature.voice.VoiceCallController.get(context) }
+    val micPermission = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) call.start(vm)
+        else android.widget.Toast.makeText(context, "语音通话需要麦克风权限", android.widget.Toast.LENGTH_LONG).show()
+    }
+    val startCall: () -> Unit = {
+        if (call.micGranted()) call.start(vm) else micPermission.launch(android.Manifest.permission.RECORD_AUDIO)
+    }
     LaunchedEffect(prefill, live.sessionId) {
         if (live.sessionId == vm.id) prefill?.let { composer.text = it; vm.prefill.value = null }
     }
@@ -126,6 +136,7 @@ private fun ConversationPane(vm: HomeViewModel, onMenu: () -> Unit, onSettings: 
     // accessibility services and UI automation read the card's buttons.
     val waitingOnUser = live.approval != null || live.question != null || live.permission != null || live.takeover != null
     CompositionLocalProvider(LocalReducedMotion provides (LocalReducedMotion.current || waitingOnUser)) {
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().background(c.bgBase).statusBarsPadding()) {
         Row(Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             IconBtn(R.drawable.dsw_panel_left_outline, onMenu, size = 40.dp, iconSize = 18.dp, tint = c.labelPrimary, contentDescription = stringResource(R.string.open_sidebar))
@@ -148,13 +159,13 @@ private fun ConversationPane(vm: HomeViewModel, onMenu: () -> Unit, onSettings: 
             AnimatedContent(Triple(view, empty, live.sessionId), transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "pane") { (v, isEmpty, _) ->
                 when {
                     v == SessionView.Trajectory -> TrajectoryView(vm)
-                    isEmpty -> EmptyHero(vm, composer, settings, live, conv, onAutomation, onSettings)
+                    isEmpty -> EmptyHero(vm, composer, settings, live, conv, onAutomation, onSettings, startCall)
                     // One list state per session (and per crossfading pane), so positions never leak across sessions.
                     else -> ChatStream(conv, live, settings.workDetails, rememberLazyListState(), onInspect = vm::inspect, onRetry = vm::retry, onContinue = { vm.continueTask() }, onOpenSettings = { onSettings(it) }, modifier = Modifier.fillMaxSize())
                 }
             }
         }
-        if (!empty && view == SessionView.Chat) BottomDock(vm, composer, settings, live, conv, onAutomation, onSettings)
+        if (!empty && view == SessionView.Chat) BottomDock(vm, composer, settings, live, conv, onAutomation, onSettings, startCall)
         else if (view == SessionView.Trajectory) {
             // Trajectory has no composer: keep the run stoppable from here.
             if (live.running) Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(8.dp), contentAlignment = Alignment.Center) {
@@ -163,12 +174,14 @@ private fun ConversationPane(vm: HomeViewModel, onMenu: () -> Unit, onSettings: 
             } else Spacer(Modifier.navigationBarsPadding())
         }
     }
+    io.github.jackwener.dsh.feature.voice.VoiceCallOverlay(call, live)
+    }
     }
 }
 
 /** dsh EmptyHero: centered whale + 探索未至之境 + 预览版 pill, composer below. No suggestion chips. */
 @Composable
-private fun EmptyHero(vm: HomeViewModel, composer: ComposerState, settings: Settings, live: SessionLive, conv: Conversation, onAutomation: () -> Unit, onSettings: (String?) -> Unit) {
+private fun EmptyHero(vm: HomeViewModel, composer: ComposerState, settings: Settings, live: SessionLive, conv: Conversation, onAutomation: () -> Unit, onSettings: (String?) -> Unit, onVoiceCall: (() -> Unit)? = null) {
     val c = Dsh.colors
     Column(Modifier.fillMaxSize().imePadding().navigationBarsPadding().padding(horizontal = 8.dp).padding(bottom = 32.dp),
         verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
@@ -179,17 +192,17 @@ private fun EmptyHero(vm: HomeViewModel, composer: ComposerState, settings: Sett
                 color = c.labelPrimary, textAlign = TextAlign.Center)
         }
         Spacer(Modifier.height(28.dp))
-        ComposerSlot(vm, composer, settings, live, conv, hero = true, onAutomation = onAutomation, onManageModes = { onSettings("Modes") })
+        ComposerSlot(vm, composer, settings, live, conv, hero = true, onAutomation = onAutomation, onManageModes = { onSettings("Modes") }, onVoiceCall = onVoiceCall)
     }
 }
 
 /** Bottom dock: [todo dock | queue dock] above the composer slot (approval ▸ permission ▸ question ▸ composer). */
 @Composable
-private fun BottomDock(vm: HomeViewModel, composer: ComposerState, settings: Settings, live: SessionLive, conv: Conversation, onAutomation: () -> Unit, onSettings: (String?) -> Unit) {
+private fun BottomDock(vm: HomeViewModel, composer: ComposerState, settings: Settings, live: SessionLive, conv: Conversation, onAutomation: () -> Unit, onSettings: (String?) -> Unit, onVoiceCall: (() -> Unit)? = null) {
     Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding().padding(bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (live.running) TodoDock(conv.todos, writtenThisTurn = conv.turns.lastOrNull()?.let { it.status == io.github.jackwener.dsh.core.session.TurnStatus.Running && it.todos != null } == true)
         QueueDock(live.queue, onEdit = { q -> vm.removeQueued(q.id); composer.text = q.text }, onDelete = { vm.removeQueued(it.id) }, onSendNow = { vm.sendQueuedNow(it.id) })
-        Box(Modifier.padding(horizontal = 8.dp)) { ComposerSlot(vm, composer, settings, live, conv, hero = false, onAutomation = onAutomation, onManageModes = { onSettings("Modes") }) }
+        Box(Modifier.padding(horizontal = 8.dp)) { ComposerSlot(vm, composer, settings, live, conv, hero = false, onAutomation = onAutomation, onManageModes = { onSettings("Modes") }, onVoiceCall = onVoiceCall) }
     }
 }
 
@@ -199,7 +212,8 @@ fun ComposerSlot(vm: ConversationController, composer: ComposerState, settings: 
                  onAutomation: (() -> Unit)? = null, showChips: Boolean = true, canSendEmpty: Boolean = false,
                  prepare: (String) -> String = { it }, onManageModes: (() -> Unit)? = null,
                  /** Bumped by a voice summon (assistant gesture, ball long-press): start listening. */
-                 listenRequest: Int = 0) {
+                 listenRequest: Int = 0,
+                 onVoiceCall: (() -> Unit)? = null) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val modelChangePending by vm.modelChangePending.collectAsStateWithLifecycle()
     val model by vm.model.collectAsStateWithLifecycle()
@@ -256,6 +270,7 @@ fun ComposerSlot(vm: ConversationController, composer: ComposerState, settings: 
             onMode = vm::setMode,
             onManageModes = onManageModes,
             voice = voice,
+            onVoiceCall = onVoiceCall,
         )
     }
 }

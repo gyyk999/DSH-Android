@@ -26,6 +26,8 @@ object Notifications {
     const val ID_UPDATE = 4
     /** The group summary over several conversations' notifications. */
     const val ID_SESSIONS_SUMMARY = 5
+    /** The ongoing voice-call foreground service. */
+    const val ID_CALL = 6
 
     /*
      * Conversation notifications (#43), the way chat apps do it: one per conversation (tag = session id),

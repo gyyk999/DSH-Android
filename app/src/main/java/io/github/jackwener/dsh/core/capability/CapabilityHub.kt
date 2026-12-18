@@ -235,6 +235,12 @@ class CapabilityHub @Inject constructor(
      * The user spoke (a new turn or steering): the loop guard, the app-guide cap and route tracking
      * start over ([text] ranks app notes), and agent-screen actions resume after a 我来接管.
      */
+    /** The user stopped the run: cancel in-flight calls and refuse any later screen/app action. */
+    fun onUserStop(sessionId: String) {
+        guard.cancelActions(sessionId)
+        cancelSession(sessionId, "user stopped")
+    }
+
     fun onUserPrompt(sessionId: String, text: String = "") {
         guard.reset(sessionId)
         appKnowledge.newTurn(sessionId, text)

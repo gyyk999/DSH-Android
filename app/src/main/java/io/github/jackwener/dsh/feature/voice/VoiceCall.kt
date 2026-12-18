@@ -1,0 +1,425 @@
+package io.github.jackwener.dsh.feature.voice
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.provider.Settings
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import io.github.jackwener.dsh.R
+import io.github.jackwener.dsh.core.designsystem.BtnVariant
+import io.github.jackwener.dsh.core.designsystem.DButton
+import io.github.jackwener.dsh.core.designsystem.DIcon
+import io.github.jackwener.dsh.core.designsystem.Dsh
+import io.github.jackwener.dsh.core.designsystem.DshType
+import io.github.jackwener.dsh.core.designsystem.Radius
+import io.github.jackwener.dsh.core.designsystem.pressable
+import io.github.jackwener.dsh.core.session.SessionLive
+import io.github.jackwener.dsh.core.session.o
+import io.github.jackwener.dsh.core.session.textOf
+import io.github.jackwener.dsh.feature.conversation.ConversationController
+import io.github.jackwener.dsh.feature.settings.PermissionCatalog
+import io.github.jackwener.dsh.service.VoiceCallService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import java.util.Locale
+
+/** System TTS (offline, free): reads assistant prose sentence by sentence. */
+private class Speaker(context: Context, private val scope: CoroutineScope) {
+    var speaking by mutableStateOf(false)
+        private set
+    var currentText: String = ""
+        private set
+    var chineseMissing by mutableStateOf(false)
+        private set
+    private var ready = false
+    private val pending = mutableListOf<String>()
+    private var seq = 0
+    private val tts: TextToSpeech = TextToSpeech(context.applicationContext) { status ->
+        scope.launch {
+            if (status != TextToSpeech.SUCCESS) { chineseMissing = true; return@launch }
+            val r = tts.setLanguage(Locale.SIMPLIFIED_CHINESE)
+            chineseMissing = r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED
+            if (chineseMissing) tts.language = Locale.getDefault()
+            tts.setSpeechRate(1.05f)
+            ready = true
+            pending.forEach { enqueue(it) }; pending.clear()
+        }
+    }
+
+    init {
+        tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(id: String?) { scope.launch { speaking = true } }
+            override fun onDone(id: String?) { scope.launch { speaking = tts.isSpeaking; if (!speaking) currentText = "" } }
+            @Deprecated("deprecated") override fun onError(id: String?) { scope.launch { speaking = tts.isSpeaking } }
+            override fun onError(id: String?, code: Int) { scope.launch { speaking = tts.isSpeaking } }
+        })
+    }
+
+    fun speak(text: String) {
+        val clean = VoiceCallText.cleanForSpeech(text)
+        if (clean.isBlank()) return
+        val capped = if (clean.length > MAX_CHARS) clean.take(MAX_CHARS) + "。后面还有内容，请看屏幕。" else clean
+        VoiceCallText.sentences(capped).forEach { s -> if (ready) enqueue(s) else pending += s }
+    }
+
+    private fun enqueue(sentence: String) {
+        currentText = sentence
+        speaking = true
+        tts.speak(sentence, TextToSpeech.QUEUE_ADD, null, "vc${seq++}")
+    }
+
+    fun stop() {
+        pending.clear(); currentText = ""; speaking = false
+        runCatching { tts.stop() }
+    }
+
+    fun shutdown() { stop(); runCatching { tts.shutdown() } }
+
+    companion object { const val MAX_CHARS = 500 }
+}
+
+/**
+ * Voice call (Skydive-style): continuous offline listening, every finished
+ * sentence goes into the current conversation (steered in while the agent
+ * runs, so speaking is also how you redirect it), replies are read aloud,
+ * and 停/等一下 stops speech, the run and any queued screen action.
+ * Process-wide singleton so the call survives navigation/config changes;
+ * the foreground service keeps mic access while other apps are in front.
+ */
+@Stable
+class VoiceCallController private constructor(private val appContext: Context) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    var active by mutableStateOf(false)
+        private set
+    var minimized by mutableStateOf(false)
+    var preparing by mutableStateOf<String?>(null)
+        private set
+    var note by mutableStateOf<String?>(null)
+        private set
+    var partial by mutableStateOf("")
+        private set
+    var lastHeard by mutableStateOf("")
+        private set
+    var lastReply by mutableStateOf("")
+        private set
+    var level by mutableFloatStateOf(0f)
+        private set
+    var sessionId: String? by mutableStateOf(null)
+        private set
+
+    private var vm: ConversationController? = null
+    private var speaker: Speaker? = null
+    val speaking: Boolean get() = speaker?.speaking == true
+    val ttsChineseMissing: Boolean get() = speaker?.chineseMissing == true
+
+    private var session: OfflineVoice.Session? = null
+    private var jobs = mutableListOf<Job>()
+    private var baselineSeq = Long.MAX_VALUE
+    private var announcedApproval: String? = null
+    private var lastUtteranceAt = 0L
+    private var lastUtterance = ""
+    private var focusRequest: AudioFocusRequest? = null
+
+    fun micGranted() = ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) ==
+        PackageManager.PERMISSION_GRANTED
+    fun accessibilityOn() = PermissionCatalog.byId("accessibility")?.check?.invoke(appContext) == true
+
+    /** Starts the call on [vm]'s current conversation. Caller ensures mic permission. */
+    fun start(vm: ConversationController) {
+        if (active) { minimized = false; return }
+        this.vm = vm
+        sessionId = vm.id
+        active = true; minimized = false; note = null; partial = ""; lastHeard = ""; lastReply = ""
+        announcedApproval = null
+        baselineSeq = vm.live.value.events.maxOfOrNull { it.seq } ?: 0L
+        speaker = Speaker(appContext, scope)
+        VoiceCallService.onHangup = { scope.launch { end() } }
+        VoiceCallService.start(appContext)
+        requestFocus()
+        observeLive(vm)
+        jobs += scope.launch(Dispatchers.IO) {
+            runCatching {
+                if (!OfflineVoice.ready(appContext)) {
+                    preparing = "首次使用：下载离线语音模型（约199MB）…"
+                    OfflineVoice.download(appContext) { f -> preparing = "下载离线语音模型 ${(f * 100).toInt()}%" }
+                }
+                if (!active) return@launch // hung up while downloading: never open the mic
+                if (!OfflineVoice.isLoaded()) preparing = "加载离线语音模型…"
+                val s = OfflineVoice.create(appContext)
+                if (!active) return@launch
+                session = s
+                preparing = null
+                s.runContinuous(
+                    onReady = { scope.launch { note = null } },
+                    onLevel = { v -> scope.launch { level = v } },
+                    onPartial = { t -> scope.launch {
+                        if (!active) return@launch
+                        partial = t
+                        // 停 heard mid-sentence interrupts at once, without
+                        // waiting for the endpoint silence.
+                        if (VoiceCallText.isStopCommand(t) && speaking) onUtterance(t)
+                    } },
+                    onUtterance = { t -> scope.launch { onUtterance(t) } })
+            }.onFailure { e ->
+                scope.launch {
+                    if (active) { note = (e.message ?: "语音识别启动失败") + "（挂断后重新点通话重试）"; preparing = null }
+                }
+            }
+        }
+    }
+
+    fun end() {
+        if (!active) return
+        active = false; preparing = null; partial = ""; level = 0f
+        session?.stop(); session = null
+        jobs.forEach { it.cancel() }; jobs.clear()
+        speaker?.shutdown(); speaker = null
+        abandonFocus()
+        VoiceCallService.onHangup = null
+        VoiceCallService.stop(appContext)
+        vm = null; sessionId = null
+    }
+
+    /** Speak replies as they land; announce approvals; end if the user switches conversation. */
+    private fun observeLive(vm: ConversationController) {
+        jobs += scope.launch {
+            vm.live.collect { live ->
+                if (!active) return@collect
+                if (live.sessionId != sessionId) { end(); return@collect }
+                for (e in live.events) {
+                    if (e.seq <= baselineSeq) continue
+                    baselineSeq = maxOf(baselineSeq, e.seq)
+                    when (e.type) {
+                        "assistant/message" -> {
+                            val text = textOf(e.data.o("message")?.get("content"))
+                            if (text.isNotBlank()) { lastReply = text; speaker?.speak(text) }
+                        }
+                        "app/error" -> speaker?.speak("出错了，请看屏幕。")
+                    }
+                }
+                val pendingKey = live.approval?.requestKey ?: live.permission?.requestKey ?: live.takeover?.requestKey
+                if (pendingKey != null && pendingKey != announcedApproval) {
+                    announcedApproval = pendingKey
+                    speaker?.speak("需要你确认，请看屏幕点一下。")
+                }
+                if (pendingKey == null) announcedApproval = null
+            }
+        }
+    }
+
+    private fun onUtterance(raw: String) {
+        if (!active) return
+        val text = raw.trim()
+        partial = ""
+        if (text.isEmpty()) return
+        val now = System.currentTimeMillis()
+        if (text == lastUtterance && now - lastUtteranceAt < 1500) return // recogniser double-fire
+        lastUtterance = text; lastUtteranceAt = now
+        val vm = vm ?: return
+        val live = vm.live.value
+        // 停/等一下: stop speech, the run and any queued action, whatever the state.
+        if (VoiceCallText.isStopCommand(text)) {
+            lastHeard = text
+            speaker?.stop()
+            if (live.running) vm.stop()
+            note = "已停。继续说下一件事就行"
+            return
+        }
+        if (speaking) {
+            // Hearing our own TTS is not barge-in; anything else is.
+            if (VoiceCallText.isEcho(text, speaker?.currentText.orEmpty())) return
+            speaker?.stop()
+        }
+        if (VoiceCallText.looksSensitive(text)) {
+            note = "密码/验证码不要语音输入，请在屏幕上自己填"
+            speaker?.speak("密码和验证码请自己在屏幕上填。")
+            return
+        }
+        if (live.hasPendingRequest) {
+            note = "先在屏幕上确认那张卡片，确认完再说话"
+            return
+        }
+        lastHeard = text
+        note = null
+        // Running: steer into the turn (插话改方向). Idle: a new turn.
+        vm.send(text, now = live.running)
+    }
+
+    private fun requestFocus() {
+        val am = appContext.getSystemService(AudioManager::class.java) ?: return
+        val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            .setAudioAttributes(AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+            .setOnAudioFocusChangeListener { change ->
+                scope.launch {
+                    when (change) {
+                        AudioManager.AUDIOFOCUS_LOSS, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                            speaker?.stop(); if (active) note = "音频被占用（来电等），朗读已暂停"
+                        }
+                        AudioManager.AUDIOFOCUS_GAIN -> if (active) note = null
+                    }
+                }
+            }.build()
+        focusRequest = req
+        runCatching { am.requestAudioFocus(req) }
+    }
+
+    private fun abandonFocus() {
+        val am = appContext.getSystemService(AudioManager::class.java) ?: return
+        focusRequest?.let { runCatching { am.abandonAudioFocusRequest(it) } }
+        focusRequest = null
+    }
+
+    companion object {
+        @Volatile private var instance: VoiceCallController? = null
+        fun get(context: Context): VoiceCallController =
+            instance ?: synchronized(this) {
+                instance ?: VoiceCallController(context.applicationContext).also { instance = it }
+            }
+    }
+}
+
+/** Phase line for the call UI, derived from call + session state. */
+fun voiceCallPhase(call: VoiceCallController, live: SessionLive): String = when {
+    call.preparing != null -> call.preparing!!
+    live.hasPendingRequest -> "等你确认（看屏幕）"
+    call.speaking -> "朗读中（说话可打断）"
+    live.running -> "思考/操控中（说话可插话，说“停”可停）"
+    else -> "听着呢，直接说"
+}
+
+/** Full-screen call page; shrinks to a top banner when minimized or an approval card needs the screen. */
+@Composable
+fun VoiceCallOverlay(call: VoiceCallController, live: SessionLive) {
+    if (!call.active) return
+    val c = Dsh.colors
+    val context = LocalContext.current
+    val banner = call.minimized || live.hasPendingRequest
+    if (banner) {
+        Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp, vertical = 4.dp)
+            .clip(Radius.md).background(c.bgLayer2).pressable({ call.minimized = false }, Radius.md)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(Modifier.size(8.dp).clip(CircleShape).background(c.info))
+            Text("语音通话 · " + voiceCallPhase(call, live), Modifier.weight(1f),
+                style = DshType.xs13m, color = c.labelPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("挂断", Modifier.clip(Radius.sm).pressable({ call.end() }, Radius.sm).padding(horizontal = 8.dp, vertical = 2.dp),
+                style = DshType.xs13m, color = c.warnLabel)
+        }
+        return
+    }
+    val level by animateFloatAsState(call.level.coerceIn(0f, 0.6f), tween(90), label = "call")
+    Column(Modifier.fillMaxSize().background(c.bgBase).statusBarsPadding().navigationBarsPadding()
+        .padding(horizontal = 24.dp, vertical = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("语音通话", style = DshType.s14m, color = c.labelPrimary)
+            Spacer(Modifier.weight(1f))
+            Text("收起", Modifier.clip(Radius.sm).pressable({ call.minimized = true }, Radius.sm)
+                .padding(horizontal = 8.dp, vertical = 4.dp), style = DshType.xs13m, color = c.labelSecondary)
+        }
+        Spacer(Modifier.height(48.dp))
+        Box(Modifier.size(96.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(96.dp).scale(0.85f + level).clip(CircleShape).background(c.businessTertiary))
+            Box(Modifier.size(72.dp).clip(CircleShape).background(c.info), contentAlignment = Alignment.Center) {
+                DIcon(R.drawable.dsw_microphone_outline, size = 30.dp, tint = Color.White)
+            }
+        }
+        Spacer(Modifier.height(20.dp))
+        Text(voiceCallPhase(call, live), style = DshType.base16m, color = c.labelPrimary, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(12.dp))
+        val shown = call.partial.ifBlank { call.lastHeard }
+        if (shown.isNotBlank()) Text("你说：$shown", style = DshType.s14, color = c.labelSecondary,
+            textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis)
+        if (call.lastReply.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Text(call.lastReply, style = DshType.xs13, color = c.labelTertiary,
+                textAlign = TextAlign.Center, maxLines = 4, overflow = TextOverflow.Ellipsis)
+        }
+        call.note?.let {
+            Spacer(Modifier.height(8.dp))
+            Text(it, style = DshType.xs13, color = c.warnLabel, textAlign = TextAlign.Center)
+        }
+        if (call.ttsChineseMissing) {
+            Spacer(Modifier.height(8.dp))
+            Text("系统没有中文朗读语音包，回复可能读不出来（文字照常显示）。可在系统设置里给文字转语音装中文包。",
+                style = DshType.xxs12, color = c.warnLabel, textAlign = TextAlign.Center)
+        }
+        if (!call.accessibilityOn()) {
+            Spacer(Modifier.height(8.dp))
+            Text("无障碍未开启：现在只能聊天，不能替你操控屏幕。", style = DshType.xxs12,
+                color = c.warnLabel, textAlign = TextAlign.Center)
+            Spacer(Modifier.height(4.dp))
+            DButton("去开启无障碍", {
+                runCatching { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+            }, variant = BtnVariant.Outline)
+        }
+        Spacer(Modifier.weight(1f))
+        Text("说“停”或“等一下”立即打断 · 发送/删除/支付仍要你在屏幕上确认",
+            style = DshType.xxs12, color = c.labelDimmed, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(16.dp))
+        Box(Modifier.size(64.dp).clip(CircleShape).background(c.warnLabel)
+            .pressable({ call.end() }, CircleShape)
+            .semantics { contentDescription = "挂断语音通话" }, contentAlignment = Alignment.Center) {
+            DIcon(R.drawable.dsw_phone_outline, size = 26.dp, tint = Color.White)
+        }
+        Spacer(Modifier.height(8.dp))
+        Text("挂断", style = DshType.xs13m, color = c.labelSecondary)
+    }
+}
+
+/** Composer entry: phone button next to the mic. */
+@Composable
+fun VoiceCallButton(onClick: () -> Unit) {
+    val c = Dsh.colors
+    Box(Modifier.size(34.dp).semantics { contentDescription = "语音通话" }, contentAlignment = Alignment.Center) {
+        Box(Modifier.size(28.dp).clip(CircleShape).background(c.selector)
+            .pressable(onClick, CircleShape), contentAlignment = Alignment.Center) {
+            DIcon(R.drawable.dsw_phone_outline, size = 14.dp, tint = c.labelPrimary)
+        }
+    }
+}

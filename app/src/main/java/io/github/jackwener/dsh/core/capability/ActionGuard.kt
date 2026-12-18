@@ -126,6 +126,8 @@ class OutwardPacing(private val random: Random = Random.Default) {
 @Singleton
 class ActionGuard @Inject constructor() {
     private val guards = ConcurrentHashMap<String, LoopGuard>()
+    /** Sessions whose user pressed stop / shouted 停: no further screen/app action may land. */
+    private val cancelled = ConcurrentHashMap.newKeySet<String>()
     val pacing = OutwardPacing()
 
     private fun guard(sessionId: String) = guards.getOrPut(root(sessionId)) { LoopGuard() }
@@ -136,7 +138,13 @@ class ActionGuard @Inject constructor() {
      * A refusal when the session was stopped, or this call is the 12th identical action. After a stop
      * the model may still look at the screen (unless re-reading was the loop) and hand the step to the user.
      */
+    /** The user stopped this session: refuse every later guarded action until they speak again. */
+    fun cancelActions(sessionId: String) { cancelled += root(sessionId) }
+
     fun before(sessionId: String, tool: Tool, args: JsonObject): ToolResult? {
+        if (root(sessionId) in cancelled && guarded(tool) && tool.name !in READS && tool.name != HAND_TO_USER)
+            return ToolResult.error("user_stopped",
+                "The user stopped this task (stop button or voice). Do not operate the screen or apps any more in this turn; briefly tell the user you have stopped.")
         if (!guarded(tool)) return null
         val g = guard(sessionId)
         if (tool.name == HAND_TO_USER || tool.name in READS && g.stopped != LoopGuard.Signal.Reread) return null
@@ -155,7 +163,7 @@ class ActionGuard @Inject constructor() {
     }
 
     /** The user spoke (new turn or steering): every counter starts again. */
-    fun reset(sessionId: String) { guards.remove(root(sessionId)) }
+    fun reset(sessionId: String) { guards.remove(root(sessionId)); cancelled.remove(root(sessionId)) }
 
     private fun root(sessionId: String) = sessionId.substringBefore('/')
 

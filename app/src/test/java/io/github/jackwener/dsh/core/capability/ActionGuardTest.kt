@@ -125,4 +125,16 @@ class ActionGuardTest {
         val gap = p.waitBefore("app", now - 31_000)
         assertTrue("$gap", gap in 27_500..OutwardPacing.MAX_GAP_MS)
     }
+
+    @Test fun userStopRefusesLaterActionsUntilUserSpeaks() {
+        val g = ActionGuard()
+        assertNull(g.before("s1", scroll, down))
+        g.cancelActions("s1")
+        assertEquals("user_stopped", g.before("s1", scroll, down)?.errorCode)
+        assertEquals("user_stopped", g.before("s1/sub", tool("screen_tap"), JsonObject(emptyMap()))?.errorCode)
+        assertNull(g.before("s1", tool("screen_read", Risk.read), JsonObject(emptyMap())))
+        assertNull(g.before("s2", scroll, down))
+        g.reset("s1")
+        assertNull(g.before("s1", scroll, down))
+    }
 }

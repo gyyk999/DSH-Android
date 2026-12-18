@@ -236,6 +236,8 @@ fun Composer(
     onManageModes: (() -> Unit)? = null,
     /** Speech input (mic button + status line); null hides it. */
     voice: io.github.jackwener.dsh.feature.voice.VoiceInput? = null,
+    /** Voice call entry (phone button next to the mic); null hides it. */
+    onVoiceCall: (() -> Unit)? = null,
     /** The selected third-party model's levels as the engine reported them (null / empty: no 推理强度 section). */
     reasoning: ModelReasoning? = null,
     /** Its saved level (null = the model's default); a level it no longer offers shows as 默认. */
@@ -441,6 +443,7 @@ fun Composer(
                 }
             }
             }
+            if (onVoiceCall != null) io.github.jackwener.dsh.feature.voice.VoiceCallButton(onVoiceCall)
             if (voice != null) io.github.jackwener.dsh.feature.voice.MicButton(voice)
             SendButton(running, state.isEmpty && !canSendEmpty, {
                 if (state.pending > 0) android.widget.Toast.makeText(context, R.string.attachments_loading, android.widget.Toast.LENGTH_SHORT).show()

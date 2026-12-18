@@ -5,6 +5,8 @@ import android.content.Context
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
 import com.k2fsa.sherpa.onnx.EndpointConfig
 import com.k2fsa.sherpa.onnx.EndpointRule
 import com.k2fsa.sherpa.onnx.FeatureConfig
@@ -161,6 +163,56 @@ object OfflineVoice {
                 val text = recognizer.getResult(stream).text.trim().ifEmpty { lastText }
                 stream.release()
                 onFinal(text)
+            }
+        }
+
+        /**
+         * Continuous capture for the voice call: endpoint -> [onUtterance] with
+         * the finished sentence, then a fresh stream keeps listening until
+         * [stop]. VOICE_COMMUNICATION + AEC/NS so TTS playback does not feed
+         * straight back into recognition (barge-in stays possible).
+         */
+        @SuppressLint("MissingPermission")
+        fun runContinuous(onReady: () -> Unit, onLevel: (Float) -> Unit,
+                          onPartial: (String) -> Unit, onUtterance: (String) -> Unit) {
+            val minBuf = AudioRecord.getMinBufferSize(16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+            val rec = AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, 16000,
+                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf, 16000))
+            record = rec
+            check(rec.state == AudioRecord.STATE_INITIALIZED) { "AudioRecord init failed" }
+            val aec = runCatching {
+                if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(rec.audioSessionId)?.apply { enabled = true } else null
+            }.getOrNull()
+            val ns = runCatching {
+                if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(rec.audioSessionId)?.apply { enabled = true } else null
+            }.getOrNull()
+            rec.startRecording(); onReady()
+            val buf = ShortArray(1600) // 100 ms
+            var stream = recognizer.createStream()
+            var lastText = ""
+            try {
+                while (!stopped) {
+                    val n = rec.read(buf, 0, buf.size)
+                    if (n <= 0) continue
+                    val samples = FloatArray(n) { buf[it] / 32768f }
+                    onLevel(sqrt(samples.map { it * it }.average()).toFloat().coerceIn(0f, 1f))
+                    vad.acceptWaveform(samples)
+                    stream.acceptWaveform(samples, 16000)
+                    while (recognizer.isReady(stream)) recognizer.decode(stream)
+                    val text = recognizer.getResult(stream).text.trim()
+                    if (text.isNotEmpty() && text != lastText) { lastText = text; onPartial(text) }
+                    if (recognizer.isEndpoint(stream)) {
+                        stream.acceptWaveform(FloatArray(4800), 16000)
+                        while (recognizer.isReady(stream)) recognizer.decode(stream)
+                        val final = recognizer.getResult(stream).text.trim().ifEmpty { lastText }
+                        stream.release(); stream = recognizer.createStream(); lastText = ""
+                        if (final.isNotEmpty()) onUtterance(final)
+                    }
+                }
+            } finally {
+                runCatching { rec.stop() }; rec.release(); record = null
+                runCatching { stream.release() }
+                runCatching { aec?.release() }; runCatching { ns?.release() }
             }
         }
 
