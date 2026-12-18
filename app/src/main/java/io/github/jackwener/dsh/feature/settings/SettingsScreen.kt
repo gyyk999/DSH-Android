@@ -694,14 +694,23 @@ private fun WorkBuddySection(vm: SettingsViewModel) {
             if (answer != null && str(answer, "error") == null) {
                 val models = arr(answer, "models").mapNotNull { str(it, "id") }
                 // Display metadata rides along so the composer menu matches this page's rows.
+                val savedEfforts = obj(answer["defaultThinkingEfforts"])
+                val effortLabels = mapOf(
+                    "off" to "关闭", "minimal" to "极低", "low" to "低", "medium" to "中",
+                    "high" to "高", "xhigh" to "极高", "max" to "最高", "auto" to "自动",
+                )
                 val meta = arr(answer, "models").mapNotNull { m ->
                     val id = str(m, "id") ?: return@mapNotNull null
                     val badge = obj(m["badge"])
+                    // Thinking tier actually in effect: the tier saved on the
+                    // WorkBuddy page, else the model's own default.
+                    val effortId = str(savedEfforts, id) ?: str(obj(m["reasoning"]), "defaultEffort")
                     id to io.github.jackwener.dsh.core.provider.ModelDisplayMeta(
                         name = str(m, "name")?.takeIf { it.isNotEmpty() } ?: id,
                         multiplier = num(m, "creditMultiplier"),
                         badgeLabel = str(badge, "label"),
                         badgeColor = str(badge, "color"),
+                        effortLabel = effortId?.let { effortLabels[it] ?: it },
                     )
                 }.toMap()
                 // enabledModelIds = the models the user ticked to show (empty = all).

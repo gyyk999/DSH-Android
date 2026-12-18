@@ -385,7 +385,10 @@ fun Composer(
                 val defaultLabel = stringResource(R.string.effort_default)
                 val reasoningMenu = if (model.isDeepSeek) null else ReasoningLevels.menu(reasoning, reasoningChoice, defaultLabel)
                 val effortLabel = if (model.isDeepSeek) effort.label
-                    else reasoning?.let { r -> r.level(ReasoningLevels.effective(r, reasoningChoice) ?: r.default)?.name }.orEmpty()
+                    else reasoning?.let { r -> r.level(ReasoningLevels.effective(r, reasoningChoice) ?: r.default)?.name }
+                        // WorkBuddy models carry their tier in display meta
+                        // (synced from the plugin), not the engine catalog.
+                        ?: model.provider?.modelMeta?.get(model.model)?.effortLabel.orEmpty()
                 val modelDesc = stringResource(R.string.model_chip_desc, model.label, effortLabel)
                 Row(Modifier.heightIn(min = 28.dp).widthIn(max = 200.dp).clip(Radius.sm).pressable({ if (settled()) {
                         if (modelOpen) modelOpen = false

@@ -159,6 +159,8 @@ data class ModelDisplayMeta(
     val multiplier: Double? = null,
     val badgeLabel: String? = null,
     val badgeColor: String? = null,
+    /** WorkBuddy thinking tier in effect (saved tier, else the model's default), for the composer chip. */
+    val effortLabel: String? = null,
 )
 
 /** One extra request header. [value] is empty for a [secret] one (the value lives in SecretStore). */
