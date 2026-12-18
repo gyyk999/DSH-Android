@@ -736,9 +736,9 @@ private fun ModelMenuRow(
 
 /**
  * Wide model picker popup. Material DropdownMenu caps content at 280dp,
- * which squeezed model names into ellipsis; this popup is 82% of the
- * screen (max 320dp, same as the other composer menus), anchored above
- * the model chip, right-aligned to the composer edge and
+ * which squeezed model names into ellipsis; this popup is 78% of the
+ * screen (max 300dp, same as the other composer menus), anchored above
+ * the model chip, right-aligned and
  * clamped to a 12dp screen margin, scrollable when the list is long.
  */
 @Composable
@@ -747,7 +747,7 @@ private fun ModelMenuPopup(expanded: Boolean, onDismiss: () -> Unit, content: @C
     val c = Dsh.colors
     val config = LocalConfiguration.current
     val density = LocalDensity.current
-    val widthDp = minOf(320, (config.screenWidthDp * 0.82f).toInt()).dp
+    val widthDp = minOf(300, (config.screenWidthDp * 0.78f).toInt()).dp
     val maxHeightDp = (config.screenHeightDp * 0.72f).toInt().dp
     val marginPx = with(density) { 12.dp.roundToPx() }
     val gapPx = with(density) { 8.dp.roundToPx() }
@@ -756,7 +756,8 @@ private fun ModelMenuPopup(expanded: Boolean, onDismiss: () -> Unit, content: @C
             override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize): IntOffset {
                 // Right-aligned to the model chip, directly above the composer —
                 // not floating mid-screen over the conversation.
-                val x = windowSize.width - popupContentSize.width - marginPx
+                val x = (anchorBounds.right - popupContentSize.width)
+                    .coerceIn(marginPx, maxOf(marginPx, windowSize.width - popupContentSize.width - marginPx))
                 val y = (anchorBounds.top - popupContentSize.height - gapPx).coerceAtLeast(marginPx)
                 return IntOffset(x, y)
             }

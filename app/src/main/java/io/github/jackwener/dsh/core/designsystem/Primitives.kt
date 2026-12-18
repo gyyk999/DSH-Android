@@ -361,8 +361,8 @@ fun DMenu(
     focusable: Boolean = true,
     /**
      * Anchored-above popup (composer add / permission / mode menus): sits
-     * directly above its anchor chip like the context-usage menu, 82% width
-     * (max 320dp), Radius.xl, scrollable. [alignEnd] right-aligns to the anchor.
+     * directly above its anchor chip like the context-usage menu, 78% width
+     * (max 300dp), Radius.xl, scrollable. [alignEnd] right-aligns to the anchor.
      */
     centered: Boolean = false,
     alignEnd: Boolean = false,
@@ -373,16 +373,15 @@ fun DMenu(
         if (!expanded) return
         val config = LocalConfiguration.current
         val density = LocalDensity.current
-        val widthDp = minOf(320, (config.screenWidthDp * 0.82f).toInt()).dp
+        val widthDp = minOf(300, (config.screenWidthDp * 0.78f).toInt()).dp
         val maxHeightDp = (config.screenHeightDp * 0.72f).toInt().dp
         val marginPx = with(density) { 12.dp.roundToPx() }
         val gapPx = with(density) { 8.dp.roundToPx() }
         val provider = remember(marginPx, gapPx, alignEnd) {
             object : PopupPositionProvider {
                 override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize): IntOffset {
-                    // Consistent composer-edge alignment for every menu (add/permission/mode
-                    // left, context/model right): chip-left varied per menu and looked messy.
-                    val x = if (alignEnd) windowSize.width - popupContentSize.width - marginPx else marginPx
+                    val x = (if (alignEnd) anchorBounds.right - popupContentSize.width else anchorBounds.left)
+                        .coerceIn(marginPx, maxOf(marginPx, windowSize.width - popupContentSize.width - marginPx))
                     // Directly above the anchor (the composer chip), never floating mid-screen.
                     val y = (anchorBounds.top - popupContentSize.height - gapPx).coerceAtLeast(marginPx)
                     return IntOffset(x, y)
