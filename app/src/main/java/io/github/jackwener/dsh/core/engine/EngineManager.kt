@@ -681,25 +681,6 @@ class EngineManager @Inject constructor(
                 continue
             }
             val t = tryKernel(target.id, backup = false)
-                    if (!t.ok) { lastDetail = "阶段 $stage ${if (t.crashed) "仍崩" else "初始化失败"}：${t.detail}"; continue }
-                    val probe = probeCatalog(stage)
-                    if (probe.ok) {
-                        keptStage = stage
-                        if (probe.exercised) diag.setCatalogValidatedStage(context, stage)
-                        kept += "账号模型路由 deepseek-account 已恢复，停在目录阶段 $stage" +
-                            (probe.badge?.let { "，1214 徽标链已到（快照 $it）" } ?: "（徽标未到：${probe.detail}）")
-                        break
-                    }
-                    lastDetail = "阶段 $stage 目录探针${if (probe.crashed) "仍崩" else "失败"}：${probe.detail}"
-                    mutex.withLock { shutdownLocked() }
-                }
-                if (keptStage == null) {
-                    r.revert(); diag.setCatalogStage(context, 4); diag.setCatalogValidatedStage(context, 0)
-                    culprits += "${r.label}（四阶段全失败，$lastDetail，代价：${r.cost}）"
-                }
-                continue
-            }
-            val t = tryKernel(target.id, backup = false)
             if (t.ok) kept += r.label
             else { r.revert(); culprits += "${r.label}（${if (t.crashed) "仍崩" else "初始化失败"}，代价：${r.cost}）" }
         }
