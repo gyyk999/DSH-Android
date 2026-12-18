@@ -94,8 +94,10 @@ object VoiceCallText {
     /**
      * What the call actually says for one assistant message. A voice agent confirms and
      * reports in one or two short spoken sentences; the full text stays on screen. Long
-     * replies are cut to the first sentences (~150 chars) plus a pointer to the screen,
-     * instead of reading a 500-char essay while the user is already asking the next thing.
+     * replies are cut to the first two sentences (~90 chars) plus a pointer to the screen,
+     * instead of reading an essay while the user is already asking the next thing.
+     * Skydive-style agents barely talk: the action/screen is the reply, voice only
+     * adds what the screen cannot show.
      */
     fun spokenReply(md: String): String {
         var clean = cleanForSpeech(md)
@@ -107,7 +109,7 @@ object VoiceCallText {
             .replace(Regex("\\s+"), " ").trim()
         if (clean.length <= SPOKEN_MAX) return clean
         val kept = StringBuilder()
-        for (s in sentences(clean)) {
+        for (s in sentences(clean).take(2)) {
             if (kept.isNotEmpty() && kept.length + s.length > SPOKEN_MAX) break
             kept.append(s)
             if (kept.length >= SPOKEN_MAX) break
@@ -116,8 +118,8 @@ object VoiceCallText {
         return head + "细节在屏幕上。"
     }
 
-    /** ~15 seconds of speech; past that the user has stopped listening anyway. */
-    const val SPOKEN_MAX = 150
+    /** ~20 seconds at most, usually far less; past that the user has stopped listening. */
+    const val SPOKEN_MAX = 90
 
     /** Fillers / ASR hallucinations that must never become a command. */
     private val NOISE = setOf(
