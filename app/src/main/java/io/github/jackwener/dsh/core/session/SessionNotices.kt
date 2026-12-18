@@ -39,12 +39,23 @@ object SessionNotices {
      * when muted, see above). False for a session that is not the user's.
      */
     fun waiting(context: Context, owner: String, row: SessionEntity?, liveTitle: String, headline: String, detail: String?,
-                id: Int = Notifications.ID_SESSION): Boolean {
+                id: Int = Notifications.ID_SESSION, actions: List<Pair<String, PendingIntent>> = emptyList()): Boolean {
         if (!SessionVisibility.userFacing(owner, row)) return false
         val text = detail?.trim()?.takeIf { it.isNotEmpty() }?.let { context.getString(R.string.notif_attention, headline, it) } ?: headline
-        Notifications.postSession(context, Notifications.CHANNEL_ATTENTION, owner, title(context, row, liveTitle), text, id)
+        Notifications.postSession(context, Notifications.CHANNEL_ATTENTION, owner, title(context, row, liveTitle), text, id, actions)
         return true
     }
+
+    /** 允许一次 / 拒绝 for the approval [approvalKey], answering the same card as in the app. */
+    fun approvalActions(context: Context, approvalKey: String): List<Pair<String, PendingIntent>> =
+        listOf(ApprovalOutcome.AllowOnce to R.string.allow_once, ApprovalOutcome.Reject to R.string.reject).map { (outcome, label) ->
+            context.getString(label) to PendingIntent.getBroadcast(context, "live-approval:$approvalKey:$outcome".hashCode(),
+                Intent(context, LiveApprovalReceiver::class.java)
+                    .setData(Uri.fromParts("dsh-live-approval", "$approvalKey/$outcome", null))
+                    .putExtra(LiveApprovalReceiver.EXTRA_KEY, approvalKey)
+                    .putExtra(LiveApprovalReceiver.EXTRA_OUTCOME, outcome.name),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        }
 
     /**
      * The running turn's Live Update (灵动岛): [step] is what it is doing now (or 等待确认 while a card
@@ -52,18 +63,9 @@ object SessionNotices {
      * show one and de-duplicates unchanged steps.
      */
     fun live(context: Context, sessionId: String, liveTitle: String, step: String, startedAt: Long, approvalKey: String?) {
-        fun broadcast(tag: String, intent: Intent) = PendingIntent.getBroadcast(context, tag.hashCode(), intent,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val actions = if (approvalKey != null) {
-            // An approval waits: answer it from the island, no need to open the app.
-            listOf(ApprovalOutcome.AllowOnce to R.string.allow_once, ApprovalOutcome.Reject to R.string.reject).map { (outcome, label) ->
-                context.getString(label) to broadcast("live-approval:$approvalKey:$outcome",
-                    Intent(context, LiveApprovalReceiver::class.java)
-                        .setData(Uri.fromParts("dsh-live-approval", "$approvalKey/$outcome", null))
-                        .putExtra(LiveApprovalReceiver.EXTRA_KEY, approvalKey)
-                        .putExtra(LiveApprovalReceiver.EXTRA_OUTCOME, outcome.name))
-            }
-        } else emptyList() // No 取消 on the island: too easy to mis-tap; stopping stays in the app.
+        // An approval waits: answer it from the island, no need to open the app.
+        // No 取消 on the island: too easy to mis-tap; stopping stays in the app.
+        val actions = approvalKey?.let { approvalActions(context, it) } ?: emptyList()
         Notifications.postLive(context, sessionId, title(context, null, liveTitle), step, startedAt, actions)
     }
 

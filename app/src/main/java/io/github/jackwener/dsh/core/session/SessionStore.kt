@@ -230,15 +230,17 @@ class SessionStore @Inject constructor(
     }
 
     /**
-     * The island's full text, untruncated: the current status line, then this turn's reasoning,
-     * tool calls (with arguments and results) and reply text in order. The chip shows the first
-     * line; expanding the island shows all of it (BigTextStyle).
+     * The island's text: the current status line first (the chip / collapsed island shows it),
+     * then this turn's process as plain Chinese steps, one line each, in order — 正在思考 /
+     * 已完成：打开应用（QQ） / 正在执行：等待屏幕. Never the raw reasoning text (usually English)
+     * and never arguments JSON or tool results; a step is its Chinese name plus its key detail
+     * ([LiveStepText]). An approval waiting shows only its short line, so the 允许一次 / 拒绝
+     * buttons below the text stay inside the expanded island instead of being pushed out of
+     * view by a long body.
      */
     private fun liveStep(s: SessionLive): String {
+        s.approval?.let { return LiveStepText.approvalLine(context, it) }
         val headline = when {
-            s.approval != null -> context.getString(R.string.notif_approval_title) + "：" + s.approval.toolName +
-                listOfNotNull(s.approval.reason?.takeIf { it.isNotBlank() }, s.approval.arguments?.takeIf { it.isNotBlank() })
-                    .joinToString("\n", prefix = if (s.approval.reason.isNullOrBlank() && s.approval.arguments.isNullOrBlank()) "" else "\n")
             s.question != null -> context.getString(R.string.notif_question_title)
             s.permission != null || s.takeover != null -> context.getString(R.string.act_question_live)
             s.waitingForUnlock -> context.getString(R.string.notif_unlock_title)
@@ -246,23 +248,24 @@ class SessionStore @Inject constructor(
             s.startingEngine -> context.getString(R.string.starting_engine)
             else -> null
         }
-        val turn = Projector.conversation(s.events, running = true).turns.lastOrNull()
-        val body = turn?.blocks.orEmpty().mapNotNull { b ->
+        val blocks = Projector.conversation(s.events, running = true).turns.lastOrNull()?.blocks.orEmpty()
+        val steps = blocks.mapIndexedNotNull { i, b ->
+            val last = i == blocks.lastIndex
             when (b) {
-                is Block.Reasoning -> context.getString(R.string.live_reasoning) + "\n" + b.text
-                is Block.Text -> b.text
-                is Block.Tool -> buildString {
-                    append(context.getString(R.string.live_tool_call, b.name))
-                    if (b.arguments.isNotBlank()) append("\n").append(b.arguments)
-                    b.result?.takeIf { it.isNotBlank() }?.let { append("\n").append(it) }
-                    b.error?.takeIf { it.isNotBlank() && it != b.result }?.let { append("\n").append(it) }
-                }
+                is Block.Reasoning -> context.getString(if (last) R.string.live_thinking else R.string.live_thought)
+                // Narration between steps: keep it only when it already reads as Chinese for the
+                // user; English working notes collapse to one plain line, like reasoning.
+                is Block.Text -> io.github.jackwener.dsh.core.platform.NotificationText.summary(b.text)
+                    ?.takeIf { t -> t.any { it in '一'..'鿿' } }
+                    ?: context.getString(if (last) R.string.live_explaining else R.string.live_explained)
+                is Block.Tool -> LiveStepText.toolLine(context, b)
                 else -> null
-            }?.takeIf { it.isNotBlank() }
-        }
-        val status = headline ?: (turn?.blocks?.filterIsInstance<Block.Tool>()?.lastOrNull { it.state == ToolState.Running }
-            ?.let { context.getString(R.string.live_step_tool, it.name) } ?: context.getString(R.string.live_thinking))
-        return (listOf(status) + body).joinToString("\n\n")
+            }
+        }.fold(mutableListOf<String>()) { acc, line -> if (acc.lastOrNull() != line) acc += line; acc }
+        val status = headline ?: blocks.filterIsInstance<Block.Tool>().lastOrNull { it.state == ToolState.Running }
+            ?.let { LiveStepText.toolLine(context, it) } ?: context.getString(R.string.live_thinking)
+        // The status is usually the newest step again; show it once, at the top.
+        return (listOf(status) + steps.filterNot { it == status }).joinToString("\n")
     }
 
     /** 45秒 / 3分20秒 / 1时5分, for the completed island's 用时. */
@@ -831,7 +834,11 @@ class SessionStore @Inject constructor(
         val deferred = CompletableDeferred<ApprovalOutcome>()
         approvals[key] = deferred
         val outcome = awaitCard(sessionId, PendingApproval(key, sessionId, tool, callId, p.s("reason"), args, risk, risk != Risk.dangerous), key, approvals, deferred) {
-            if (!AppVisibility.isForeground) announceWaiting(sessionId, context.getString(R.string.notif_approval_title), context.getString(R.string.notif_approval_text, tool))
+            // The island carries the buttons; the background attention notification carries the
+            // same ones, so the approval can be answered wherever the user meets it.
+            if (!AppVisibility.isForeground) announceWaiting(sessionId, context.getString(R.string.notif_approval_title),
+                context.getString(R.string.notif_approval_text, LiveStepText.toolLabel(context, tool)),
+                actions = SessionNotices.approvalActions(context, key))
         }
         android.util.Log.i(TAG, "approval $tool answered $outcome; preset now ${flowOf(sessionId).value.preset.id}")
         return when (outcome) {
@@ -973,9 +980,10 @@ class SessionStore @Inject constructor(
      * A card of [sessionId]'s conversation waits for the user: its notification in slot [id] (SessionNotices:
      * only for the user's own sessions, muted or not). Also the unlock wait of a device call (CapabilityHub).
      */
-    suspend fun announceWaiting(sessionId: String, headline: String, detail: String?, id: Int = Notifications.ID_SESSION) {
+    suspend fun announceWaiting(sessionId: String, headline: String, detail: String?, id: Int = Notifications.ID_SESSION,
+                                actions: List<Pair<String, android.app.PendingIntent>> = emptyList()) {
         val owner = rootOf(sessionId)
-        SessionNotices.waiting(context, owner, dao.get(owner), flowOf(owner).value.title, headline, detail, id)
+        SessionNotices.waiting(context, owner, dao.get(owner), flowOf(owner).value.title, headline, detail, id, actions)
     }
 
     /** The wait announced in slot [id] is over. */

@@ -105,7 +105,8 @@ object Notifications {
      * [sessionId]'s notification in slot [id]: titled with the conversation, replacing its previous one,
      * in the conversations group. Callers decide whether the session may notify at all (SessionVisibility).
      */
-    fun postSession(context: Context, channel: String, sessionId: String, title: String, text: String, id: Int = ID_SESSION) {
+    fun postSession(context: Context, channel: String, sessionId: String, title: String, text: String, id: Int = ID_SESSION,
+                    actions: List<Pair<String, PendingIntent>> = emptyList()) {
         if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
         val b = NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_stat_dsh)
@@ -116,6 +117,8 @@ object Notifications {
             .setGroup(GROUP_SESSIONS)
             .setContentIntent(openSession(context, sessionId))
             .setAutoCancel(true)
+        // A real icon, not 0: some ROMs (HyperOS's island) drop icon-less actions.
+        actions.forEach { (label, intent) -> b.addAction(R.drawable.ic_stat_dsh, label, intent) }
         @Suppress("MissingPermission")
         NotificationManagerCompat.from(context).notify(sessionId, id, b.build())
         updateSessionsSummary(context)
@@ -137,8 +140,6 @@ object Notifications {
             .setSmallIcon(R.drawable.ic_stat_dsh)
             .setContentTitle(title)
             .setContentText(text.lineSequence().firstOrNull() ?: text)
-            // BigText so the expanded island shows the whole step (reasoning, tool calls) untruncated.
-            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -147,7 +148,17 @@ object Notifications {
             .setUsesChronometer(true)
             .setShowWhen(true)
             .setContentIntent(openSession(context, sessionId))
-        actions.forEach { (label, intent) -> b.addAction(0, label, intent) }
+        if (actions.isEmpty()) {
+            // BigText so the expanded island shows the whole process, one Chinese step per line.
+            b.setStyle(NotificationCompat.BigTextStyle().bigText(text))
+        } else {
+            // An approval waits: no BigText body. The expanded island has a fixed height and a
+            // long body pushes the action row below it, out of sight — the short 等待审批 line
+            // plus the buttons is the whole card. A real icon, not 0: HyperOS drops icon-less
+            // actions on the island.
+            b.setPriority(NotificationCompat.PRIORITY_HIGH)
+            actions.forEach { (label, intent) -> b.addAction(R.drawable.ic_stat_dsh, label, intent) }
+        }
         @Suppress("MissingPermission")
         NotificationManagerCompat.from(context).notify(sessionId, ID_SESSION_LIVE, b.build())
     }

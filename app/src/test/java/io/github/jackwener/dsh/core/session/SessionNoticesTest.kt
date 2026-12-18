@@ -140,4 +140,30 @@ class SessionNoticesTest {
         assertFalse(SessionVisibility.userFacing("r/c", row("r/c", parentId = "r")))
         assertFalse(SessionVisibility.userFacing("2b6f0c1e-plugin", null))
     }
+
+    @Test fun `the island approval card is short and carries allow and reject`() {
+        SessionNotices.live(app, "s1", "打开 QQ", app.getString(R.string.live_approval_step, "x"), 1_000L, "key-1")
+        val n = active().first { it.id == Notifications.ID_SESSION_LIVE }.notification
+        assertEquals(listOf(app.getString(R.string.allow_once), app.getString(R.string.reject)),
+            n.actions.map { it.title.toString() })
+        // No BigText body: a long body pushes the buttons out of the expanded island.
+        assertNull(n.extras.getCharSequence(NotificationCompat.EXTRA_BIG_TEXT))
+    }
+
+    @Test fun `island step lines are Chinese names with key detail, never JSON`() {
+        fun tool(name: String, args: String, state: ToolState) = Block.Tool(
+            "k", "c", name, args, RpcJson.parseToJsonElement(args) as JsonObject, state, null, null, null, 0, null)
+        val wait = LiveStepText.toolLine(app, tool("screen_wait", """{"timeout_s":5}""", ToolState.Running))
+        assertTrue(wait.contains(app.getString(R.string.tool_screen_wait)))
+        assertFalse(wait.contains("screen_wait")); assertFalse(wait.contains("{"))
+        val load = LiveStepText.toolLine(app, tool("load_tools", """{"names":["apps","screen"]}""", ToolState.Done))
+        assertTrue(load.contains(app.getString(R.string.tool_load_tools)))
+        assertTrue(load.contains(app.getString(R.string.live_group_apps)))
+        assertFalse(load.contains("names"))
+        val approval = LiveStepText.approvalLine(app,
+            PendingApproval("k", "s1", "sms_send", "c", null, """{"to":"10086","text":"hi"}""",
+                io.github.jackwener.dsh.core.model.Risk.write, true))
+        assertTrue(approval.contains(app.getString(R.string.tool_sms_send)))
+        assertTrue(approval.contains("10086")); assertFalse(approval.contains("{"))
+    }
 }
