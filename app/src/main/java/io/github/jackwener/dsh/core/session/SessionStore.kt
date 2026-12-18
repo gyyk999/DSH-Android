@@ -1000,17 +1000,21 @@ class SessionStore @Inject constructor(
         val row = dao.get(sessionId) ?: return
         if (!SessionVisibility.userFacing(sessionId, row)) return
         if (!isViewed(sessionId) || !AppVisibility.isForeground) dao.setUnread(sessionId, true)
-        // Screen-control work (tapping/typing/swiping in other apps, opening
-        // apps) hands the phone back: when it finishes, return to this
-        // conversation, call or no call. Non-screen work (code, PPT, ...)
-        // keeps the current behaviour and never yanks the user back.
+        // Only screen-control turns may pull the user back (ReturnToConversation):
+        // opening an app for the user, or navigation/ride/payment in progress,
+        // stays put; screen work with a report, failures and confirmations
+        // return. Non-screen work (code, PPT, ...) never yanks the user back.
         val lastTurnStart = live.events.indexOfLast { it.type == "turn/start" }
-        val usedScreenControl = live.events.drop(lastTurnStart + 1).any {
-            it.type == "tool/call" && it.data.s("name") in SCREEN_CONTROL_TOOLS
-        }
+        val toolNames = live.events.drop(lastTurnStart + 1)
+            .filter { it.type == "tool/call" }.mapNotNull { it.data.s("name") }
         val lastTurn = Projector.conversation(live.events, running = false).turns.lastOrNull()
-        if (usedScreenControl && lastTurn?.status == TurnStatus.Completed &&
-            (!isViewed(sessionId) || !AppVisibility.isForeground)) {
+        val shouldReturn = lastTurn != null && ReturnToConversation.shouldReturn(
+            userText = lastTurn.user?.text.orEmpty(),
+            replyText = lastTurn.reply?.text.orEmpty(),
+            toolNames = toolNames,
+            failed = lastTurn.status == TurnStatus.Failed || lastTurn.status == TurnStatus.MaxTokens,
+        )
+        if (shouldReturn && (!isViewed(sessionId) || !AppVisibility.isForeground)) {
             runCatching {
                 context.startActivity(
                     Intent(context, io.github.jackwener.dsh.MainActivity::class.java)
@@ -1119,7 +1123,6 @@ class SessionStore @Inject constructor(
     }
 
     private companion object {
-        private val SCREEN_CONTROL_TOOLS = setOf("screen_tap", "screen_type", "screen_swipe", "screen_scroll", "screen_key", "screen_set_wheel", "app_launch", "app_open_link")
         const val TAG = "SessionStore"
         const val RESUME_RETRY_MS = 1_000L
         /** Tools that send messages to other people; the only ones full access still asks about. */
