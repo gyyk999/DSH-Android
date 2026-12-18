@@ -1008,7 +1008,7 @@ class SessionStore @Inject constructor(
     }
 
     /** Whether this turn has touched the screen, or [tool] itself does. */
-    private fun isScreenControl(sessionId: String, tool: String?): Boolean {
+    private suspend fun isScreenControl(sessionId: String, tool: String?): Boolean {
         if (tool in ReturnToConversation.SCREEN_CONTROL_TOOLS) return true
         val events = flowOf(sessionId).value.events
         val start = events.indexOfLast { it.type == "turn/start" }
