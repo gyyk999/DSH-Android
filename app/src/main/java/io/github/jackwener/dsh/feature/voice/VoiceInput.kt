@@ -88,7 +88,7 @@ class VoiceInput internal constructor(private val context: Context, private val 
         offlineJob = scope.launch(kotlinx.coroutines.Dispatchers.IO) {
             runCatching {
                 if (!OfflineVoice.ready(context)) {
-                    statusText = "首次使用：下载离线语音模型…"
+                    statusText = "首次使用：下载离线语音模型（约26MB）…"
                     OfflineVoice.download(context) { f -> statusText = "下载离线语音模型 ${(f * 100).toInt()}%" }
                 }
                 statusText = "加载离线语音模型…"
@@ -100,8 +100,11 @@ class VoiceInput internal constructor(private val context: Context, private val 
                     onLevel = { v -> scope.launch { dispatch(VoiceEvent.Level(v * 10f - 2f)) } },
                     onPartial = { t -> scope.launch { dispatch(VoiceEvent.Partial(t)) } },
                     onFinal = { t -> scope.launch { dispatch(VoiceEvent.Final(t)) } })
-            }.onFailure {
-                statusText = null
+            }.onFailure { e ->
+                // Keep the concrete reason (which source, HTTP/timeout, how
+                // much is already downloaded) in the strip; tapping retries
+                // and resumes from the .part files.
+                statusText = e.message?.takeIf { it.contains("模型") }
                 scope.launch { if (state is VoiceState.Listening) dispatch(VoiceEvent.Error(VoiceError.NoRecognizer)) }
             }
             offline?.release(); offline = null
@@ -203,7 +206,7 @@ class VoiceInput internal constructor(private val context: Context, private val 
     private fun runTimer() {
         timer?.cancel()
         timer = scope.launch {
-            if (state is VoiceState.Failed) { delay(ERROR_SHOWN_MS); if (state is VoiceState.Failed) { machine.on(VoiceEvent.Cancel); state = machine.state }; return@launch }
+            if (state is VoiceState.Failed) { delay(if (statusText != null) 30_000L else ERROR_SHOWN_MS); if (state is VoiceState.Failed) { machine.on(VoiceEvent.Cancel); state = machine.state; statusText = null }; return@launch }
             var last = SystemClock.uptimeMillis()
             while (state is VoiceState.Countdown) {
                 delay(TICK_MS)

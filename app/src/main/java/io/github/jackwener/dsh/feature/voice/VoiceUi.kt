@@ -75,7 +75,7 @@ fun VoiceStrip(voice: VoiceInput, onKeyboard: () -> Unit) {
             }
             Text(stringResource(R.string.voice_tap_edit), style = DshType.xxs12m, color = c.business)
         }
-        is VoiceState.Failed -> Text(stringResource(errorText(s.error)), Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp).clip(Radius.sm)
+        is VoiceState.Failed -> Text(voice.statusText ?: stringResource(errorText(s.error)), Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp).clip(Radius.sm)
             .pressable({
                 when (s.error) {
                     // Still askable: tapping re-asks in place. Permanently
@@ -88,10 +88,11 @@ fun VoiceStrip(voice: VoiceInput, onKeyboard: () -> Unit) {
                         if (askable) voice.start()
                         else runCatching { context.startActivity(PermissionCatalog.appDetails(context)) }
                     }
-                    VoiceError.NoRecognizer, VoiceError.Language -> { voice.cancel(); onKeyboard() }
+                    VoiceError.NoRecognizer -> if (voice.statusText != null) voice.start() else { voice.cancel(); onKeyboard() }
+                    VoiceError.Language -> { voice.cancel(); onKeyboard() }
                     else -> voice.start()
                 }
-            }, Radius.sm).padding(horizontal = 6.dp, vertical = 4.dp), style = DshType.xxs12, color = c.warnLabel, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }, Radius.sm).padding(horizontal = 6.dp, vertical = 4.dp), style = DshType.xxs12, color = c.warnLabel, maxLines = 3, overflow = TextOverflow.Ellipsis)
     }
 }
 
