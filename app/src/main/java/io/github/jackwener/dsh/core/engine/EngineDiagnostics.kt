@@ -80,6 +80,29 @@ object EngineDiagnostics {
         ).joinToString("\n")
     }.getOrNull()
 
+    /** Every [boot-stage] marker across kept logs, oldest first; the last one names where boot died. */
+    fun bootStageLines(context: Context): List<String> = runCatching {
+        listOf("engine.log.3", "engine.log.2", "engine.log.1", "engine.log")
+            .map { File(logsDir(context), it) }.filter { it.exists() }
+            .flatMap { f -> f.readLines().filter { it.contains("[boot-stage]") }.map { "${f.name}: $it" } }
+    }.getOrDefault(emptyList())
+
+    /** Full crash evidence for export, untruncated: exit records + tombstone protobuf as base64. */
+    fun fullCrashEvidence(context: Context): String = buildString {
+        collectExitInfo(context)
+        append("== boot-stage markers (last = where boot died) ==\n")
+        append(bootStageLines(context).joinToString("\n").ifBlank { "(none)" }).append("\n\n")
+        append("== engine exit records (full, incl. tombstone readable strings) ==\n")
+        val exits = exitRecords(context)
+        if (exits.isEmpty()) append("(none)\n")
+        exits.forEach { append(runCatching { it.file.readText() }.getOrDefault("")).append("\n") }
+        logsDir(context).listFiles { f -> f.name.startsWith("tombstone-") && f.name.endsWith(".pb") }
+            .orEmpty().sortedByDescending { it.name }.forEach { f ->
+                append("\n== ${f.name} base64 (protobuf; decode pbtombstone/ndk-stack) ==\n")
+                append(android.util.Base64.encodeToString(f.readBytes(), android.util.Base64.NO_WRAP)).append("\n")
+            }
+    }
+
     data class ExitRecord(val time: Long, val summary: String, val file: File)
 
     /** Newest saved exit records first. */
@@ -128,7 +151,7 @@ object EngineDiagnostics {
             if (info.reason == ApplicationExitInfo.REASON_CRASH_NATIVE || trace.any { (it.toInt() and 0xff) !in 0x09..0x0d && (it.toInt() and 0xff) !in 0x20..0x7e }) {
                 File(dir, "tombstone-$ts.pb").writeBytes(trace)
                 text.append("\ntombstone-$ts.pb (protobuf; decode with pbtombstone or ndk-stack). Readable strings:\n")
-                printableStrings(trace).take(120).forEach { text.append(it).append('\n') }
+                printableStrings(trace).forEach { text.append(it).append('\n') }
             } else {
                 text.append('\n').append(String(trace, Charsets.UTF_8).take(64_000))
             }

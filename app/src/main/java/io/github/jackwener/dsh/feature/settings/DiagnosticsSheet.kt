@@ -77,6 +77,18 @@ fun DiagnosticsSheet(text: String, onDismiss: () -> Unit) {
                         }
                     }
                 }, variant = BtnVariant.Outline, size = BtnSize.Sm)
+                DButton("分享完整诊断文件", {
+                    scope.launch {
+                        runCatching {
+                            val f = withContext(Dispatchers.IO) { DiagnosticsExport.shareFile(context, text) }
+                            val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.files", f)
+                            val send = Intent(Intent.ACTION_SEND).setType("text/plain")
+                                .putExtra(Intent.EXTRA_STREAM, uri)
+                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }.onFailure { exported = "分享失败：${it.message ?: it.javaClass.simpleName}" }
+                    }
+                }, variant = BtnVariant.Outline, size = BtnSize.Sm)
                 DButton(stringResource(R.string.share), {
                     val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
                     runCatching { context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }

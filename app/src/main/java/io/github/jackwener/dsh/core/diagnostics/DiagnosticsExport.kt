@@ -31,11 +31,15 @@ object DiagnosticsExport {
     fun fileName(now: Long = System.currentTimeMillis()): String =
         "dsh-diagnostics-" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date(now)) + ".txt"
 
+    /** Full export as a cache file for ACTION_SEND sharing (untruncated evidence included). */
+    fun shareFile(context: Context, report: String): File {
+        val body = text(report + "\n\n" + EngineDiagnostics.fullCrashEvidence(context), EngineDiagnostics.logTail(context, LOG_CHARS))
+        return File(context.cacheDir, fileName()).apply { writeText(body) }
+    }
+
     /** Writes the export; returns the path to show (e.g. `Download/DSH-Android/dsh-diagnostics-….txt`). */
     fun export(context: Context, report: String): String {
-        EngineDiagnostics.collectExitInfo(context)
-        val exits = EngineDiagnostics.exitRecords(context).joinToString("\n\n") { runCatching { it.file.readText() }.getOrDefault("") }
-        val body = text(report + "\n\n== engine exit records ==\n" + exits.ifBlank { "(none)" }, EngineDiagnostics.logTail(context, LOG_CHARS)).toByteArray()
+        val body = text(report + "\n\n" + EngineDiagnostics.fullCrashEvidence(context), EngineDiagnostics.logTail(context, LOG_CHARS)).toByteArray()
         val name = fileName()
         runCatching {
             val values = ContentValues().apply {

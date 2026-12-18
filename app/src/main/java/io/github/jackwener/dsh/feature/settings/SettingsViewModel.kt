@@ -256,42 +256,58 @@ class SettingsViewModel @Inject constructor(
     fun restartEngine() = viewModelScope.launch { sessions.restartEngine() }
     fun diagFlagOn(flag: String) = io.github.jackwener.dsh.core.engine.EngineDiagFlags.isOn(context, flag)
     fun setDiagFlag(flag: String, on: Boolean) { io.github.jackwener.dsh.core.engine.EngineDiagFlags.set(context, flag, on); restartEngine() }
+    fun diagOfficeOff() = io.github.jackwener.dsh.core.engine.EngineDiagFlags.disableOffice(context)
+    fun setDiagOffice(on: Boolean) { io.github.jackwener.dsh.core.engine.EngineDiagFlags.setDisableOffice(context, on); restartEngine() }
 
     /** Auto-diagnosis progress/result line; null = idle, never run. */
     val autoDiag = MutableStateFlow<String?>(null)
     val autoDiagRunning = MutableStateFlow(false)
 
     /**
-     * One-tap bisection (Evan 2026-12-18: no manual switch flipping): try each
-     * diagnostic flag alone on the newest installed kernel, cheapest first.
-     * First flag that boots stays on with that kernel; if none boots, flags
-     * clear, the previous kernel restarts, and the result says so.
+     * One-tap diagnosis round 2 (Evan 2026-12-18: six single flags all failed on
+     * device, Android 17): steps in order, first that boots stays and says why.
+     * 1 disable office-kit/tool-document alone; 2 six flags together;
+     * 3 six + --no-turbofan; 4 upstream compatibility set (diagnosis only);
+     * 5 office off + compatibility set. All fail: clear, roll back, export hint.
      */
     fun runAutoDiag() {
         if (autoDiagRunning.value) return
         if (sessions.hasEngineRuns()) { autoDiag.value = "有对话正在运行，等它结束再自动诊断"; return }
         autoDiagRunning.value = true
         viewModelScope.launch {
+            val diag = io.github.jackwener.dsh.core.engine.EngineDiagFlags
             try {
                 val slots = withContext(Dispatchers.IO) { KernelManager.listSlots(context) }
                 val target = slots.filter { it.installed || it.bundled }
                     .maxWithOrNull { a, b -> KernelManager.compareVersions(
                         KernelManager.displayVersion(a.version), KernelManager.displayVersion(b.version)) }
                 if (target == null) { autoDiag.value = "没有可试的内核"; return@launch }
-                val flags = io.github.jackwener.dsh.core.engine.EngineDiagFlags.FLAGS
-                for ((i, pair) in flags.withIndex()) {
-                    val flag = pair.first
-                    autoDiag.value = "正在自动试第 ${i + 1}/${flags.size} 个：$flag（内核 ${KernelManager.displayVersion(target.version)}）…"
-                    io.github.jackwener.dsh.core.engine.EngineDiagFlags.setOnly(context, flag)
+                val ver = KernelManager.displayVersion(target.version)
+                data class Step(val label: String, val flags: List<String>, val officeOff: Boolean)
+                val steps = listOf(
+                    Step("禁用 office-kit/tool-document（原生链嫌疑）", emptyList(), true),
+                    Step("六个标志一起", diag.SIX, false),
+                    Step("六个标志 + --no-turbofan", diag.SIX + "--no-turbofan", false),
+                    Step("兼容模式全集（仅定位，会变慢）", diag.COMPAT, false),
+                    Step("禁用 office + 兼容全集", diag.COMPAT, true),
+                )
+                for ((i, step) in steps.withIndex()) {
+                    autoDiag.value = "正在自动试第 ${i + 1}/${steps.size} 步：${step.label}（内核 $ver）…"
+                    diag.setFlags(context, step.flags)
+                    diag.setDisableOffice(context, step.officeOff)
                     if (engine.tryKernel(target.id, backup = i == 0)) {
-                        autoDiag.value = "成功：$flag 能启动 ${KernelManager.displayVersion(target.version)}，已停在这个标志和内核上"
+                        autoDiag.value = "成功：第 ${i + 1} 步「${step.label}」能启动 $ver，已停在这个状态上" +
+                            if (step.flags.contains("--no-turbofan")) "。注意这含关优化层，JS 会变慢，仅作定位" else ""
                         return@launch
                     }
                 }
-                io.github.jackwener.dsh.core.engine.EngineDiagFlags.setOnly(context, null)
-                autoDiag.value = "六个标志都试完了，${KernelManager.displayVersion(target.version)} 还是起不来，已回滚旧内核。点上方「复制诊断信息」导出发我"
+                diag.setFlags(context, emptyList())
+                diag.setDisableOffice(context, false)
+                autoDiag.value = "五步都试完了，$ver 还是起不来，已回滚旧内核。点上方「复制诊断信息」→「导出到文件」，把完整诊断文件发我"
                 runCatching { engine.restartActiveKernel() }
             } catch (e: Exception) {
+                diag.setFlags(context, emptyList())
+                diag.setDisableOffice(context, false)
                 autoDiag.value = "自动诊断中断：${e.message ?: e.javaClass.simpleName}，点上方「复制诊断信息」导出发我"
                 runCatching { engine.restartActiveKernel() }
             } finally { autoDiagRunning.value = false }
@@ -370,7 +386,7 @@ class SettingsViewModel @Inject constructor(
                 engineErrors = DiagnosticsReport.errorLines(io.github.jackwener.dsh.core.engine.EngineDiagnostics.logTail(context, 20_000)),
                 lastEngineExit = io.github.jackwener.dsh.core.engine.EngineDiagnostics.exitRecords(context).firstOrNull()?.summary,
                 generatedAt = System.currentTimeMillis(),
-            ))
+            )) + "\n\n== boot-stage (last lines) ==\n" + io.github.jackwener.dsh.core.engine.EngineDiagnostics.bootStageLines(context).takeLast(12).joinToString("\n").ifBlank { "(none)" } + "\n\n完整 exit/tombstone 见「导出到文件」或「分享完整诊断文件」（不截断）"
         }
     }
 
