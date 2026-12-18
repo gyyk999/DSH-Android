@@ -737,7 +737,6 @@ private fun WorkBuddySection(vm: SettingsViewModel) {
     Spacer(Modifier.height(8.dp))
     SettingsCard {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(stringResource(R.string.wb_desc), style = DshType.body, color = Dsh.colors.labelSecondary)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterPill(stringResource(R.string.wb_cn), region == "cn") { if (!busy) region = "cn" }
                 FilterPill(stringResource(R.string.wb_global), region == "global") { if (!busy) region = "global" }

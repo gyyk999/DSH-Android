@@ -139,7 +139,7 @@ fun WorkBuddyModelsCard(
 
     SettingsGroupTitle(stringResource(R.string.wb_models))
     Row(Modifier.fillMaxWidth().padding(start = 4.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(stringResource(R.string.wb_models_desc), Modifier.weight(1f), style = DshType.xs13, color = c.labelTertiary)
+        Spacer(Modifier.weight(1f))
         DButton(stringResource(if (manage) R.string.wb_manage_done else R.string.wb_manage), { manage = !manage },
             variant = BtnVariant.Outline, size = BtnSize.Sm)
     }

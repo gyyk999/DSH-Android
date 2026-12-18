@@ -314,7 +314,10 @@ fun Composer(
                 state.text = v
                 if (v == "/") slashOpen = true else if (slashOpen && !v.startsWith("/")) slashOpen = false
             },
-            Modifier.fillMaxWidth().heightIn(min = if (hero) 52.dp else 36.dp, max = 216.dp).padding(start = 14.dp, end = 8.dp, top = 4.dp).focusRequester(focus),
+            Modifier.fillMaxWidth().heightIn(min = if (hero) 52.dp else 36.dp, max = 216.dp).padding(start = 14.dp, end = 8.dp, top = 4.dp).focusRequester(focus)
+                // A menu popup can leave the field focused with the keyboard
+                // down; tapping it then did nothing. Re-show on focus gain.
+                .androidx.compose.ui.focus.onFocusChanged { if (it.isFocused) keyboard?.show() },
             textStyle = DshType.base16.copy(color = c.labelPrimary),
             cursorBrush = SolidColor(c.business),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
