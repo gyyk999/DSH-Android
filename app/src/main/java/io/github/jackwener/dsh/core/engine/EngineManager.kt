@@ -19,6 +19,11 @@ import io.github.jackwener.dsh.core.provider.renderProfilePatch
 import io.github.jackwener.dsh.core.session.SessionModel
 import io.github.jackwener.dsh.core.session.SessionModels
 import io.github.jackwener.dsh.core.session.SessionStore
+import io.github.jackwener.dsh.core.session.a
+import io.github.jackwener.dsh.core.session.b
+import io.github.jackwener.dsh.core.session.i
+import io.github.jackwener.dsh.core.session.o
+import io.github.jackwener.dsh.core.session.s
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -326,7 +331,7 @@ class EngineManager @Inject constructor(
             val bridgeFd = handles.pfd("bridge")
             val peer = JsonRpcPeer("sdk", sdkOut, sdkIn, scope,
                 onRequest = { m, p -> sessions.get().onServerRequest(m, p) },
-                onNotification = { m, p -> if (m.startsWith("account.")) account.get().onNotification(m, p) else sessions.get().onNotification(m, p, gen) },
+                onNotification = { m, p -> if (m.startsWith("account.") || m.startsWith("deepseek.")) account.get().onNotification(m, p) else sessions.get().onNotification(m, p, gen) },
                 onClosed = { onEngineGone(gen) })
             val bridgePeer = JsonRpcPeer("bridge",
                 ParcelFileDescriptor.AutoCloseInputStream(bridgeFd),
@@ -488,7 +493,72 @@ class EngineManager @Inject constructor(
         }
     }
 
-/**
+    /** Outcome of one catalog-stage probe: survived, native-crash or not, and whether the account listing really ran. */
+    data class CatalogProbe(val ok: Boolean, val crashed: Boolean, val detail: String, val exercised: Boolean, val badge: String?)
+
+    /**
+     * Force the catalog path once and watch it settle (four-stage validation):
+     * Ready alone proves nothing, because stage 4 refreshes in the background
+     * and a listing crash lands after startup. Polls deepseek/models until the
+     * refresh settles, then a grace window, then re-checks the engine answers.
+     * A missing method (android-account itself is the culprit) degrades to
+     * Ready + grace, noted in the detail.
+     */
+    suspend fun probeCatalog(stage: Int): CatalogProbe {
+        val peer = sdkIfReady() ?: return CatalogProbe(false, false, "引擎未就绪", false, null)
+        val t0 = System.currentTimeMillis()
+        var exercised = stage == 1
+        var badge: String? = null
+        var detail = ""
+        var settled = false
+        try {
+            var first = true
+            while (System.currentTimeMillis() - t0 < 60_000) {
+                val r = withTimeout(15_000) {
+                    peer.request("deepseek/models", buildJsonObject { if (first) put("force", true) })
+                } as? kotlinx.serialization.json.JsonObject
+                first = false
+                if (r == null) { detail = "deepseek/models 无响应"; break }
+                val routes = r.a("routes").orEmpty().mapNotNull { it as? kotlinx.serialization.json.JsonObject }
+                val accountRoute = routes.firstOrNull { it.s("route") == "deepseek-account" }
+                if (accountRoute != null && ((accountRoute.i("count") ?: 0) > 0 || accountRoute.s("error") != null)) exercised = true
+                badge = r.a("models").orEmpty().mapNotNull { it as? kotlinx.serialization.json.JsonObject }
+                    .firstOrNull { it.s("id") == "deepseek-flash" }?.o("badge")?.s("label") ?: badge
+                detail = routes.joinToString("；") { rt ->
+                    val err = rt.s("error")
+                    if (err != null) "${rt.s("route")} 失败 $err" else "${rt.s("route")} ${rt.i("count") ?: 0} 个模型"
+                }
+                if (r.b("refreshing") != true && (stage == 1 || routes.isNotEmpty())) { settled = true; break }
+                delay(1_000)
+            }
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            if (e.message?.contains("unknown") == true && _state.value == EngineState.Ready) {
+                delay(3_000)
+                return CatalogProbe(_state.value == EngineState.Ready, false, "android-account 未恢复，目录探针不可用，仅验启动", false, null)
+            }
+            delay(2_000)
+            EngineDiagnostics.collectExitInfo(context)
+            val exit = EngineDiagnostics.exitRecords(context).firstOrNull()
+                ?.takeIf { it.time >= t0 - 5_000 && (it.summary.contains("SIGNALED") || it.summary.contains("CRASH_NATIVE")) }
+            return CatalogProbe(false, exit != null, exit?.summary ?: (e.message ?: e.javaClass.simpleName), exercised, badge)
+        }
+        if (!settled) return CatalogProbe(false, false, "目录探针 60s 未 settle（$detail）", exercised, badge)
+        delay(3_000) // grace: a background listing crash lands here, not at Ready
+        val alive = _state.value == EngineState.Ready && runCatching {
+            withTimeout(10_000) { peer.request("account/state") }
+        }.isSuccess
+        if (!alive) {
+            delay(2_000)
+            EngineDiagnostics.collectExitInfo(context)
+            val exit = EngineDiagnostics.exitRecords(context).firstOrNull()
+                ?.takeIf { it.time >= t0 - 5_000 && (it.summary.contains("SIGNALED") || it.summary.contains("CRASH_NATIVE")) }
+            return CatalogProbe(false, exit != null, exit?.summary ?: "目录探针后引擎无响应", exercised, badge)
+        }
+        return CatalogProbe(true, false, detail, exercised, badge)
+    }
+
+    /**
      * Round 4 formal fix (2026-12-18): round 3 proved the cumulative state
      * (listing 30s + no workbuddy + safe mode + no account route) boots
      * 0.3.0-rc.3. Restore one piece at a time, automatically, and keep only
@@ -504,15 +574,17 @@ class EngineManager @Inject constructor(
      */
     suspend fun autoRestore(force: Boolean = false, onProgress: (String) -> Unit = {}): String {
         val diag = EngineDiagFlags
-        if (!force && diag.restoreDone(context)) return diag.restoreSummary(context) ?: ""
+        if (!force && diag.restoreDone(context) &&
+            (diag.catalogValidatedStage(context) == diag.catalogStage(context) || !account.get().signedIn))
+            return diag.restoreSummary(context) ?: ""
         val slots = withContext(Dispatchers.IO) { KernelManager.listSlots(context) }
         val target = slots.filter { it.installed || it.bundled }
             .maxWithOrNull { a, b -> KernelManager.compareVersions(KernelManager.displayVersion(a.version), KernelManager.displayVersion(b.version)) }
             ?: return "没有可试的内核"
         val ver = KernelManager.displayVersion(target.version)
         val anyDisabled = diag.disableWorkbuddy(context) || diag.disableAndroidAccount(context) || diag.disableLlmAccountRoute(context)
-        if (!force && !anyDisabled) {
-            // No crash-driven disabled state: stock default already formal.
+        if (!force && !anyDisabled && !account.get().signedIn) {
+            // No crash-driven disabled state and no account listing to validate.
             diag.setRestoreDone(context, true); return ""
         }
         // Baseline = round 3's proven cumulative state.
@@ -534,7 +606,7 @@ class EngineManager @Inject constructor(
                 { diag.setModelsTimeoutMs(context, 0) }, { diag.setModelsTimeoutMs(context, 30_000) }),
             Restore("恢复 android-account（1214 徽标链/WorkBuddy 桥）", "徽标链与 WorkBuddy 桥不可用",
                 { diag.setDisableAndroidAccount(context, false) }, { diag.setDisableAndroidAccount(context, true) }),
-            Restore("恢复账号模型路由 deepseek-account（目录实验阶段 ${diag.catalogStage(context)}）", "走 deepseek-official；无 API key 时 1214 徽标拉不到、账号模型不可用",
+            Restore("恢复账号模型路由 deepseek-account（目录四阶段自动验证）", "走 deepseek-official；无 API key 时 1214 徽标拉不到、账号模型不可用",
                 { diag.setDisableLlmAccountRoute(context, false) }, { diag.setDisableLlmAccountRoute(context, true) }),
             Restore("恢复安全模式暂停的插件", "第三方插件保持暂停（扩展页可逐个启用）",
                 { io.github.jackwener.dsh.core.extensions.SafeModeRequest.requestClear() },
@@ -547,26 +619,44 @@ class EngineManager @Inject constructor(
             onProgress("正在自动恢复第 ${i + 1}/${restores.size} 项：${r.label}（内核 $ver）…" +
                 if (culprits.isEmpty()) "" else "\n已确认凶手：" + culprits.joinToString("；"))
             r.apply()
-            var t = tryKernel(target.id, backup = false)
-            // Four-stage catalog experiment (GPT review): account route on at
-            // stage 3 crashed -> stage 1 (no catalog request) -> stage 2
-            // (request, no publish). Stage 4 (original) is the known crash.
-            if (!t.ok && r.label.contains("deepseek-account")) {
-                for (stage in listOf(1, 2)) {
-                    onProgress("账号路由阶段3仍崩，自动试阶段$stage（内核 $ver）…")
+            if (r.label.contains("deepseek-account")) {
+                // Four-stage catalog validation (GPT+Claude): 4 full decoupling
+                // -> 3 pure-JS snapshot -> 2 request/no-publish -> 1 route on,
+                // no catalog request. Each stage must survive a forced catalog
+                // probe, not just reach Ready; first survivor is kept + shown.
+                var keptStage: Int? = null
+                var lastDetail = ""
+                for (stage in listOf(4, 3, 2, 1)) {
                     diag.setCatalogStage(context, stage)
-                    t = tryKernel(target.id, backup = false)
-                    if (t.ok) break
+                    onProgress("目录四阶段自动验证：试阶段 $stage/4（内核 $ver）…" +
+                        if (culprits.isEmpty()) "" else "\n已确认凶手：" + culprits.joinToString("；"))
+                    val t = tryKernel(target.id, backup = false)
+                    if (!t.ok) { lastDetail = "阶段 $stage ${if (t.crashed) "仍崩" else "初始化失败"}：${t.detail}"; continue }
+                    val probe = probeCatalog(stage)
+                    if (probe.ok) {
+                        keptStage = stage
+                        if (probe.exercised) diag.setCatalogValidatedStage(context, stage)
+                        kept += "账号模型路由 deepseek-account 已恢复，停在目录阶段 $stage" +
+                            (probe.badge?.let { "，1214 徽标链已到（快照 $it）" } ?: "（徽标未到：${probe.detail}）")
+                        break
+                    }
+                    lastDetail = "阶段 $stage 目录探针${if (probe.crashed) "仍崩" else "失败"}：${probe.detail}"
+                    mutex.withLock { shutdownLocked() }
                 }
-                if (t.ok) kept += "${r.label}，停在目录实验阶段 ${diag.catalogStage(context)}"
+                if (keptStage == null) {
+                    r.revert(); diag.setCatalogStage(context, 4); diag.setCatalogValidatedStage(context, 0)
+                    culprits += "${r.label}（四阶段全失败，$lastDetail，代价：${r.cost}）"
+                }
+                continue
             }
-            if (t.ok && !kept.any { it.startsWith(r.label) }) kept += r.label
-            else if (!t.ok) { r.revert(); diag.setCatalogStage(context, 3); culprits += "${r.label}（${if (t.crashed) "仍崩" else "初始化失败"}，代价：${r.cost}）" }
+            val t = tryKernel(target.id, backup = false)
+            if (t.ok) kept += r.label
+            else { r.revert(); culprits += "${r.label}（${if (t.crashed) "仍崩" else "初始化失败"}，代价：${r.cost}）" }
         }
         // Final start in the minimal state (last trial may have left it stopped).
         if (_state.value != EngineState.Ready) runCatching { restartActiveKernel() }
         val msg = if (culprits.isEmpty())
-            "正式版已恢复全部：$ver 正常启动，1214 徽标链、账号路由、插件、WorkBuddy 都恢复"
+            "正式版已恢复全部：$ver 正常启动，1214 徽标链、账号路由（目录阶段 ${diag.catalogStage(context)}）、插件、WorkBuddy 都恢复"
         else
             "正式版已定最小可用状态：$ver 能启动。真正触发崩溃的是：" + culprits.joinToString("；") +
                 "。其余已恢复：" + kept.joinToString("、")

@@ -67,12 +67,21 @@ object EngineDiagFlags {
     fun setDisableAndroidAccount(c: Context, on: Boolean) = prefs(c).edit().putBoolean("disable_android_account", on).commit()
     fun disableLlmAccountRoute(c: Context) = prefs(c).getBoolean("disable_llm_account_route", prefs(c).getBoolean("disable_account_route", false))
     fun setDisableLlmAccountRoute(c: Context, on: Boolean) = prefs(c).edit().putBoolean("disable_llm_account_route", on).commit()
-    /** Catalog experiment stage (GPT review): 1 no request, 2 request no publish, 3 new logic, 4 original. */
-    fun catalogStage(c: Context) = prefs(c).getInt("catalog_stage", 3)
+    /**
+     * Catalog stage (GPT+Claude merged, 2026-12-18): 1 route on, no catalog
+     * request; 2 request, no snapshot publish; 3 pure-JS snapshot replacement
+     * (connect still waits upstream); 4 full decoupling (default). Auto-restore
+     * tries 4 -> 3 -> 2 -> 1 with a forced catalog probe and keeps the first
+     * stage that survives; the kept stage is what runs and what Settings shows.
+     */
+    fun catalogStage(c: Context) = prefs(c).getInt("catalog_stage", 4)
     fun setCatalogStage(c: Context, v: Int) = prefs(c).edit().putInt("catalog_stage", v).commit()
-    /** Auto-restore (round 4) finished once; formal default needs no diagnosis tap. */
-    fun restoreDone(c: Context) = prefs(c).getBoolean("auto_restore_v2_done", false)
-    fun setRestoreDone(c: Context, on: Boolean) = prefs(c).edit().putBoolean("auto_restore_v2_done", on).commit()
+    /** Auto-restore finished once (v3 = four-stage catalog validation); no diagnosis tap needed. */
+    fun restoreDone(c: Context) = prefs(c).getBoolean("auto_restore_v3_done", false)
+    fun setRestoreDone(c: Context, on: Boolean) = prefs(c).edit().putBoolean("auto_restore_v3_done", on).commit()
+    /** Stage whose forced catalog probe actually exercised the account listing and survived; 0 = not yet. */
+    fun catalogValidatedStage(c: Context) = prefs(c).getInt("catalog_validated_stage", 0)
+    fun setCatalogValidatedStage(c: Context, v: Int) = prefs(c).edit().putInt("catalog_validated_stage", v).commit()
     /** Human summary of what auto-restore kept disabled (the culprit), for Settings. */
     fun restoreSummary(c: Context) = prefs(c).getString("auto_restore_summary", null)
     fun setRestoreSummary(c: Context, v: String?) = prefs(c).edit().putString("auto_restore_summary", v).commit()

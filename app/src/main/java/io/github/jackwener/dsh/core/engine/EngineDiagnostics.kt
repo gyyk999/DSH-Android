@@ -108,7 +108,24 @@ object EngineDiagnostics {
         newest.name to body
     }.getOrNull()
 
-    /** Full crash evidence for export: exit records, tombstones, fatal report, rotated log tails. */
+    /**
+     * Tombstone protobufs as base64, kept OUT of the redacted text: the
+     * redactor's long-opaque-string rule would corrupt base64. Export appends
+     * this section verbatim after redaction (tombstones carry no credentials).
+     */
+    fun tombstoneBase64Section(context: Context): String = buildString {
+        val files = logsDir(context).listFiles { f -> f.name.startsWith("tombstone-") && f.name.endsWith(".pb") }
+            .orEmpty().sortedByDescending { it.name }
+        if (files.isEmpty()) {
+            append("\n== tombstone .pb ==\n(none collected: REASON_SIGNALED carried no tombstone stream; see adb note above)\n")
+        }
+        files.forEach { f ->
+            append("\n== ${f.name} base64 (protobuf; decode pbtombstone/ndk-stack) ==\n")
+            append(android.util.Base64.encodeToString(f.readBytes(), android.util.Base64.NO_WRAP)).append("\n")
+        }
+    }
+
+    /** Full crash evidence for export: exit records, fatal report, every kept engine log. Tombstone base64 is separate, see above. */
     fun fullCrashEvidence(context: Context): String = buildString {
         collectExitInfo(context)
         append("== boot-stage markers (last = where boot died) ==\n")
@@ -117,11 +134,10 @@ object EngineDiagnostics {
         val exits = exitRecords(context)
         if (exits.isEmpty()) append("(none)\n")
         exits.forEach { append(runCatching { it.file.readText() }.getOrDefault("")).append("\n") }
-        logsDir(context).listFiles { f -> f.name.startsWith("tombstone-") && f.name.endsWith(".pb") }
-            .orEmpty().sortedByDescending { it.name }.forEach { f ->
-                append("\n== ${f.name} base64 (protobuf; decode pbtombstone/ndk-stack) ==\n")
-                append(android.util.Base64.encodeToString(f.readBytes(), android.util.Base64.NO_WRAP)).append("\n")
-            }
+        append("\n== tombstone / adb note ==\n")
+        append("ApplicationExitInfo traceInputStream is collected for every :engine exit; a .pb appended at the end of the export is the system tombstone. ")
+        append("REASON_SIGNALED often carries NO tombstone stream (system attaches it mainly to REASON_CRASH_NATIVE), and /data/tombstones is not readable by the app. ")
+        append("With adb: adb shell dumpsys activity exit-info ${context.packageName} ; adb logcat -b crash -d ; adb bugreport (tombstones inside, needs device unlock).\n")
         append("\n== node fatal report (newest report.*.json, full; environmentVariables stripped) ==\n")
         val report = fatalReportFull(context)
         if (report == null) {
@@ -130,14 +146,16 @@ object EngineDiagnostics {
         } else {
             append("file: ${report.first}\n").append(report.second).append("\n")
         }
-        // The crashed run's log rotates on the next start (rollback included),
-        // so the export's current-log tail alone can miss the crash; carry the
-        // two rotated tails too.
-        listOf("engine.log.1", "engine.log.2").forEach { name ->
+        // One-tap full log: every kept run, newest first. The crashed run's
+        // log rotates on the next start (rollback included), so the current
+        // log alone can miss the crash. Each file capped at 1M chars with the
+        // truncation stated, never silent.
+        listOf("engine.log", "engine.log.1", "engine.log.2", "engine.log.3").forEach { name ->
             val f = File(logsDir(context), name)
             if (f.exists() && f.length() > 0) {
-                append("\n== $name (tail) ==\n")
-                append(runCatching { f.readText().takeLast(200_000) }.getOrDefault("(unreadable)")).append("\n")
+                val text = runCatching { f.readText() }.getOrDefault("(unreadable)")
+                append("\n== $name (${f.length()} bytes${if (text.length > 1_000_000) ", last 1000000 chars" else ", full"}) ==\n")
+                append(text.takeLast(1_000_000)).append("\n")
             }
         }
     }
@@ -188,7 +206,7 @@ object EngineDiagnostics {
             // Round 3: say why there is no tombstone instead of leaving a blank.
             text.append(when (info.reason) {
                 ApplicationExitInfo.REASON_SIGNALED ->
-                    "trace: (empty — the system attaches a tombstone only to REASON_CRASH_NATIVE; REASON_SIGNALED carries none)\n"
+                    "trace: (empty — REASON_SIGNALED carried no tombstone stream; the app cannot read /data/tombstones. With adb: dumpsys activity exit-info, logcat -b crash, or bugreport)\n"
                 ApplicationExitInfo.REASON_CRASH_NATIVE ->
                     "trace: (empty — CRASH_NATIVE without a readable tombstone stream)\n"
                 else -> "trace: (empty)\n"

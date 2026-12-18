@@ -122,7 +122,7 @@ export function apply(ctx, config = {}) {
     }],
     ['account/sign-out', async params => viewOf(await account().signOut(clientMetadata(params?.client, locale())))],
     ['account/tasks/running', () => ({ running: ctx.get('deepseekAccount')?.hasRunningAccountTasks?.() ?? false })],
-    ['deepseek/models', () => deepseekModels()],
+    ['deepseek/models', params => deepseekModels(params)],
     // WorkBuddy plugin sign-in bridge: the plugin registers its OAuth route on
     // this same loopback webServer, but its settings card is web-only, so the
     // phone has no entry. Proxy start/poll through the SDK channel; the plugin
@@ -139,47 +139,127 @@ export function apply(ctx, config = {}) {
   // the /models listing carries the snapshot badge (e.g. "1214") and
   // description the desktop selector shows. The phone UI hardcoded the two
   // model names and never read this catalog, so a new snapshot never showed.
-  // Account-route catalog guard (2026-12-18): on the 0.3 engine the account
-  // route's first /models fetch right after boot is the signal-11 trigger on
-  // device (official route without an API key never fetches, so this is the
-  // first TLS exchange). Delay the first account listing, single-flight
-  // concurrent calls, cache success, and back off failures exponentially so
-  // a failing listing is not retried every menu open (the repeated
-  // "deepseek catalog deepseek-account failed" warns before the crash).
-  // Decoupled catalog (GPT review 2026-12-18): route registration never waits
-  // on the listing; callers get the immutable snapshot at once and a
-  // single-flight background refresh atomically replaces it (new frozen
-  // objects, generation-guarded so a stale load cannot overwrite a newer
-  // one; failures keep the old snapshot; 401/403 do not retry).
-  // catalogStage experiment: 1 = route on, no account catalog request;
-  // 2 = request but do not publish into the snapshot; 3 = new logic;
-  // 4 = original logic (known crash, never default).
-  const catalogStage = [1, 2, 3, 4].includes(config.catalogStage) ? config.catalogStage : ([1,2,3,4].includes(Number(process.env.DSH_CATALOG_STAGE)) ? Number(process.env.DSH_CATALOG_STAGE) : 3)
-  const bootAt = Date.now()
-  let catalogInflight = null
-  let catalogSnapshot = Object.freeze([])
-  let catalogRoutes = Object.freeze([])
-  let catalogGeneration = 0
-  let catalogFailures = 0
-  let catalogRetryAt = 0
-  let catalogLoadedAt = 0
-  async function deepseekModels() {
-    if (catalogStage === 4) return deepseekModelsOnce()
-    const stale = Date.now() - catalogLoadedAt > 300_000
-    if ((catalogSnapshot.length === 0 || stale) && !catalogInflight) {
-      const generation = ++catalogGeneration
-      catalogInflight = deepseekModelsOnce(generation)
-        .catch(error => log('warn', `deepseek catalog refresh failed: ${error?.message ?? error}`))
-        .finally(() => { catalogInflight = null })
+  //
+  // Catalog audit (2026-12-18, engine 0.3.0-rc.3 sources read in full):
+  // - Duplicate registration: none. android-account registers no llm route
+  //   (only sdkExtensions + the bail channel); llm-deepseek-account /
+  //   llm-deepseek-api-key each registerAdapter + registerConfigurableProviders
+  //   once, and dsh-llm throws DUPLICATE_ADAPTER / DUPLICATE_DIRECTORY
+  //   all-or-nothing on a second registration, disposed with the fiber.
+  // - Upstream already single-flights per route: ModelListingCache has
+  //   generation, AbortController, credential-scope rescope, last-known-good
+  //   retention, a 10 min background refresh timer and dispose-abort. What it
+  //   does NOT decouple is connect(): resolveModel/prepareCall (initialize)
+  //   awaited catalog.view(), so the first listing sat on the startup path.
+  //   Patch 24 fixes that per stage; this plugin fixes the phone side.
+  // - Shared mutable state: the cache retains the parsed listing object, but
+  //   discoverModels/LlmRuntime.listModels detach per call; the merge below
+  //   builds fresh frozen objects and swaps one snapshot reference atomically.
+  // - Race (pre-fix): every deepseek/models call merged both routes itself,
+  //   so concurrent menu opens duplicated merge + warn work (network stayed
+  //   single-flight upstream). Now one refresh at a time, callers never wait.
+  // - Warn source: "[android-account] warn: deepseek catalog <route> failed"
+  //   is the catch below. An upstream listing HTTP failure does NOT throw
+  //   here (the cache warns once per failing streak as
+  //   "[llm-deepseek-account] model listing ... failed" and returns the
+  //   built-in catalog); repeated android-account warns mean listModels
+  //   itself threw (credential resolution, missing route registration, or
+  //   catalog validation) on repeated calls.
+  //
+  // Stages (DSH_CATALOG_STAGE, set by the app per engine start; patch 24
+  // reads the same variable in the route plugins):
+  //   1 route on, no catalog request anywhere; built-in snapshot only
+  //   2 request both routes, publish nothing into the snapshot
+  //   3 pure-JS snapshot replacement here; connect still waits upstream
+  //   4 full logic: connect never waits, background refresh, snapshot swap,
+  //     llm/models-updated re-reads (default)
+  // Auto-restore tries 4 -> 3 -> 2 -> 1 and keeps the first stage that
+  // survives a forced catalog probe; no manual flight-mode step.
+  const catalogStage = [1, 2, 3, 4].includes(config.catalogStage)
+    ? config.catalogStage
+    : ([1, 2, 3, 4].includes(Number(process.env.DSH_CATALOG_STAGE)) ? Number(process.env.DSH_CATALOG_STAGE) : 4)
+  const freezeModel = m => Object.freeze({ ...m, ...(m.badge ? { badge: Object.freeze({ ...m.badge }) } : {}) })
+  const BUILTIN_MODELS = Object.freeze([
+    freezeModel({ id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash' }),
+    freezeModel({ id: 'deepseek-v4-pro', name: 'DeepSeek-V4-Pro' }),
+  ])
+  // One immutable snapshot object, replaced in a single assignment: readers
+  // always see a consistent {models, routes} pair, never a half-merge.
+  let snapshot = Object.freeze({ models: BUILTIN_MODELS, routes: Object.freeze([]), loadedAt: 0, generation: 0 })
+  let inflight = null
+  let inflightController = null
+  let generation = 0
+  let failures = 0
+  let nextRefreshAt = 0
+  let disposed = false
+  ctx.effect(() => () => {
+    disposed = true
+    generation += 1
+    inflightController?.abort(new Error('android-account disposed'))
+  }, 'android-account: catalog refresh')
+
+  // Never waits: built-in / last-known-good snapshot at once, refresh in the
+  // background (single-flight). params.force (user tap / auto-restore probe)
+  // bypasses the failure backoff, not a fresh badge-carrying snapshot.
+  function deepseekModels(params) {
+    maybeRefreshCatalog({ force: params?.force === true })
+    return {
+      models: snapshot.models,
+      routes: snapshot.routes,
+      stage: catalogStage,
+      refreshing: inflight !== null,
+      generation: snapshot.generation,
+      loadedAt: snapshot.loadedAt,
     }
-    // First-ever load: wait for it (bounded by listing timeout upstream) so
-    // the badge can appear on first menu open; later calls never block.
-    if (catalogSnapshot.length === 0 && catalogInflight) await catalogInflight
-    return { models: catalogSnapshot, routes: catalogRoutes }
   }
-  async function deepseekModelsOnce(generation = 0) {
+  function maybeRefreshCatalog({ force = false, upstream = false } = {}) {
+    if (disposed || catalogStage === 1 || inflight) return
+    const now = Date.now()
+    const fresh = snapshot.loadedAt > 0 && now - snapshot.loadedAt < 300_000
+    if (fresh && !upstream) return
+    if (!force && !upstream && now < nextRefreshAt) return
+    startCatalogRefresh()
+  }
+  function startCatalogRefresh() {
+    const gen = ++generation
+    const controller = new AbortController()
+    inflightController = controller
+    // Bounded wait: upstream listing deadline is 5 s (30 s in diagnosis);
+    // aborting abandons our wait, the shared upstream load keeps its own
+    // deadline, and the generation guard drops any late result.
+    const timer = setTimeout(() => controller.abort(new Error('catalog refresh deadline')), 35_000)
+    timer.unref?.()
+    const run = refreshCatalogOnce(gen, controller.signal)
+      .catch(error => log('warn', `deepseek catalog refresh failed: ${error?.message ?? error}`))
+      .finally(() => {
+        clearTimeout(timer)
+        if (inflight === run) inflight = null
+        if (inflightController === controller) inflightController = null
+      })
+    inflight = run
+  }
+  async function listRoute(llm, route, signal) {
+    // Patch 24 threads the signal into ModelListingCache.view; the race also
+    // bounds kernels/adapters that ignore it.
+    let onAbort
+    const aborted = new Promise((_, reject) => {
+      onAbort = () => reject(signal.reason ?? new Error('catalog refresh aborted'))
+      if (signal.aborted) onAbort()
+      else signal.addEventListener('abort', onAbort, { once: true })
+    })
+    try {
+      return await Promise.race([llm.listModels(route, signal), aborted])
+    } finally {
+      signal.removeEventListener('abort', onAbort)
+    }
+  }
+  async function refreshCatalogOnce(gen, signal) {
     const llm = ctx.get('llm')
-    if (!llm?.listModels) return { models: [], routes: [{ route: 'llm', count: 0, error: 'llm service unavailable' }] }
+    if (!llm?.listModels) {
+      publishCatalog(snapshot.models, [{ route: 'llm', count: 0, error: 'llm service unavailable' }], snapshot.loadedAt, gen, false)
+      nextRefreshAt = Date.now() + 60_000
+      return
+    }
     // The badge shape varies by route/build: {text:{zh,en},tone}, {label},
     // a bare string, or nested under client_metadata["deepseek-harness"].
     const localized = (v) => {
@@ -197,42 +277,37 @@ export function apply(ctx, config = {}) {
     // while the official route carries them (and vice versa). Breaking after
     // the first non-empty route was why the phone never showed 1214.
     const byId = new Map()
-    // Per-route status so the phone can say WHY there is no badge
-    // (no credential -> empty list, listing failure -> error) instead of
-    // silently showing nothing.
     const routes = []
+    let anyListed = false
+    let anyError = false
     for (const route of ['deepseek-account', 'deepseek-official']) {
-      if (route === 'deepseek-account' && catalogStage !== 4) {
-        if (catalogStage === 1) {
-          routes.push({ route, count: 0, error: '实验阶段1：账号路由开、目录请求关' })
-          continue
-        }
-        const waitMs = Math.max(bootAt + 20_000 - Date.now(), catalogRetryAt - Date.now())
-        if (waitMs > 0) {
-          routes.push({ route, count: 0, error: `账号目录延迟拉取（${Math.ceil(waitMs / 1000)}s 后重试，避免启动期崩溃）` })
-          continue
-        }
-      }
       let listed
-      try { listed = await llm.listModels(route) } catch (error) {
+      try {
+        listed = await listRoute(llm, route, signal)
+      } catch (error) {
+        if (gen !== generation || disposed) return
+        anyError = true
         if (route === 'deepseek-account') {
-          catalogFailures += 1
+          failures += 1
           const status = error?.failure?.status ?? error?.status
           const noRetry = status === 401 || status === 403 || /HTTP_(401|403)/.test(String(error?.code ?? ''))
-          catalogRetryAt = Date.now() + (noRetry ? 3_600_000 : Math.min(300_000, 15_000 * 2 ** (catalogFailures - 1)))
+          // 401/403: credentials will not fix themselves; do not retry for
+          // an hour (a sign-in change or a forced probe resets this).
+          nextRefreshAt = Date.now() + (noRetry ? 3_600_000 : Math.min(300_000, 15_000 * 2 ** (failures - 1)))
         }
-        log('warn', `deepseek catalog ${route} failed: ${error?.code ?? error?.message ?? error}`)
+        log('warn', `deepseek catalog ${route} failed (stage ${catalogStage} gen ${gen}): ${error?.code ?? error?.message ?? error}`)
         routes.push({ route, count: 0, error: String(error?.code ?? error?.message ?? error).slice(0, 200) })
         continue
       }
+      if (gen !== generation || disposed) return
       routes.push({
         route,
         count: (listed ?? []).length,
         badges: (listed ?? []).map(m => badgeOf(m)?.label).filter(Boolean),
       })
-      if (route === 'deepseek-account' && catalogStage === 2) continue
+      if ((listed ?? []).length > 0) anyListed = true
       for (const m of listed ?? []) {
-        if (!m?.id) continue
+        if (!m?.id || byId.has(m.id) && badgeOf(m) === undefined) continue
         const prev = byId.get(m.id)
         const badge = badgeOf(m) ?? prev?.badge
         const description = localized(m.description) ?? prev?.description
@@ -244,15 +319,40 @@ export function apply(ctx, config = {}) {
         })
       }
     }
-    const models = [...byId.values()].map(m => Object.freeze({ ...m }))
-    if (catalogStage !== 4 && generation === catalogGeneration) {
-      if (models.length > 0) {
-        catalogSnapshot = Object.freeze(models)
-        catalogFailures = 0; catalogRetryAt = 0; catalogLoadedAt = Date.now()
-      }
-      catalogRoutes = Object.freeze(routes.map(r => Object.freeze({ ...r })))
+    if (gen !== generation || disposed) return
+    if (catalogStage === 2) {
+      // Request happened, registry/snapshot untouched (status routes only).
+      if (anyListed) nextRefreshAt = Math.max(nextRefreshAt, Date.now() + 300_000)
+      publishCatalog(snapshot.models, routes, snapshot.loadedAt, gen, false)
+      return
     }
-    return { models: catalogStage === 4 ? models : catalogSnapshot, routes }
+    if (!anyListed) {
+      // Signed out / no key / both routes failed: keep the old snapshot,
+      // publish only the status, and do not hammer credential resolution.
+      if (!anyError) nextRefreshAt = Date.now() + 60_000
+      publishCatalog(snapshot.models, routes, snapshot.loadedAt, gen, false)
+      return
+    }
+    // A partial failure keeps last-known-good entries the surviving route
+    // did not list (badges included); a full success replaces wholesale.
+    if (anyError) {
+      for (const m of snapshot.models) if (!byId.has(m.id)) byId.set(m.id, m)
+    } else {
+      failures = 0
+      nextRefreshAt = 0
+    }
+    const models = Object.freeze([...byId.values()].map(freezeModel))
+    publishCatalog(models, routes, Date.now(), gen, true)
+  }
+  function publishCatalog(models, routes, loadedAt, gen, notifyApp) {
+    if (gen !== generation || disposed) return
+    snapshot = Object.freeze({
+      models,
+      routes: Object.freeze(routes.map(r => Object.freeze({ ...r, ...(r.badges ? { badges: Object.freeze([...r.badges]) } : {}) }))),
+      loadedAt,
+      generation: gen,
+    })
+    if (notifyApp) notify('deepseek.catalog-updated', { stage: catalogStage, generation: gen })
   }
   async function workbuddyOAuth(action, params) {
     const region = params?.region === 'global' ? 'global' : 'cn'
@@ -366,6 +466,14 @@ export function apply(ctx, config = {}) {
   ctx.on('sdk-extensions/resolve', method => methods.get(method))
 
   // ── 3. notifications ──────────────────────────────────────────────────────
+  if (catalogStage === 4) {
+    ctx.on('llm/models-updated', (provider) => {
+      if (provider === 'deepseek-account' || provider === 'deepseek-official') {
+        nextRefreshAt = 0
+        maybeRefreshCatalog({ upstream: true })
+      }
+    })
+  }
   ctx.on('deepseek-account/session-expired', () => notify('account.session-expired'))
   ctx.on('deepseek-account/signed-out', () => notify('account.signed-out'))
   ctx.on('deepseek-account/model-sign-in-required', () => notify('account.model-sign-in-required'))
@@ -375,7 +483,14 @@ export function apply(ctx, config = {}) {
   ctx.inject(['deepseekAccount'], (child) => {
     const lifetime = new AbortController()
     ;(async () => {
-      for await (const state of child.deepseekAccount.watch(lifetime.signal)) notify('account.changed', { view: viewOf(state) })
+      for await (const state of child.deepseekAccount.watch(lifetime.signal)) {
+        notify('account.changed', { view: viewOf(state) })
+        if (state?.status === 'credential-stored') {
+          failures = 0
+          nextRefreshAt = 0
+          maybeRefreshCatalog({ force: true })
+        }
+      }
     })().catch(error => { if (!lifetime.signal.aborted) log('warn', `account stream ended: ${error?.message ?? error}`) })
     child.effect(() => () => lifetime.abort(), 'android-account: state stream')
   })

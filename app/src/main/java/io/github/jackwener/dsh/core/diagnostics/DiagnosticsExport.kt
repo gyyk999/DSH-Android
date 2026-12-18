@@ -31,15 +31,19 @@ object DiagnosticsExport {
     fun fileName(now: Long = System.currentTimeMillis()): String =
         "dsh-diagnostics-" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date(now)) + ".txt"
 
+    /** Report + full crash evidence + log, redacted; tombstone base64 appended raw (redactor would corrupt it). */
+    private fun fullBody(context: Context, report: String): String =
+        text(report + "\n\n" + EngineDiagnostics.fullCrashEvidence(context), EngineDiagnostics.logTail(context, LOG_CHARS)) +
+            EngineDiagnostics.tombstoneBase64Section(context)
+
     /** Full export as a cache file for ACTION_SEND sharing (untruncated evidence included). */
     fun shareFile(context: Context, report: String): File {
-        val body = text(report + "\n\n" + EngineDiagnostics.fullCrashEvidence(context), EngineDiagnostics.logTail(context, LOG_CHARS))
-        return File(context.cacheDir, fileName()).apply { writeText(body) }
+        return File(context.cacheDir, fileName()).apply { writeText(fullBody(context, report)) }
     }
 
     /** Writes the export; returns the path to show (e.g. `Download/DSH-Android/dsh-diagnostics-….txt`). */
     fun export(context: Context, report: String): String {
-        val body = text(report + "\n\n" + EngineDiagnostics.fullCrashEvidence(context), EngineDiagnostics.logTail(context, LOG_CHARS)).toByteArray()
+        val body = fullBody(context, report).toByteArray()
         val name = fileName()
         runCatching {
             val values = ContentValues().apply {

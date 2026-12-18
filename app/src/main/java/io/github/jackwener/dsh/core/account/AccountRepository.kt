@@ -9,6 +9,8 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import io.github.jackwener.dsh.core.engine.EngineManager
 import io.github.jackwener.dsh.core.session.a
 import io.github.jackwener.dsh.core.session.o
+import io.github.jackwener.dsh.core.session.b
+import io.github.jackwener.dsh.core.session.i
 import io.github.jackwener.dsh.core.session.s
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -268,7 +270,7 @@ class AccountRepository @Inject constructor(
         deepSeekModelsAt = now
         scope.launch {
             try {
-                val d = call("deepseek/models") as? JsonObject
+                val d = call("deepseek/models", buildJsonObject { if (force) put("force", true) }) as? JsonObject
                     ?: run { _deepSeekCatalogStatus.value = "目录拉取失败：引擎无响应"; return@launch }
                 val models = d.a("models").orEmpty().mapNotNull { e ->
                     val m = e as? JsonObject ?: return@mapNotNull null
@@ -279,8 +281,11 @@ class AccountRepository @Inject constructor(
                 // The badge that matters is deepseek-flash's, not any model's.
                 val badge = models.firstOrNull { it.id == "deepseek-flash" }?.badgeLabel
                 val routeErrors = routes.mapNotNull { r -> r.s("error")?.let { "${r.s("route")} 失败 $it" } }
+                val stage = d.i("stage")
                 _deepSeekCatalogStatus.value = when {
-                    badge != null -> "模型目录已更新 · 快照 $badge"
+                    badge != null -> "模型目录已更新 · 快照 $badge" + (stage?.let { "（目录阶段 $it）" } ?: "")
+                    stage == 1 -> "目录阶段 1：账号路由开、目录请求关（自动验证回退），徽标不可用"
+                    d.b("refreshing") == true -> "模型目录后台刷新中（目录阶段 ${stage ?: "?"}），先显示内置/缓存目录"
                     // Empty + route errors = credentials present but rejected,
                     // not "no credentials": say what the routes actually said.
                     models.isEmpty() && routeErrors.isNotEmpty() ->
@@ -298,9 +303,14 @@ class AccountRepository @Inject constructor(
                     }
                 }
                 if (models.isEmpty()) return@launch
-                // Never let a badge-less fetch erase a cached badge.
+                // Never let a badge-less (built-in / failed) snapshot erase a
+                // cached badge or description.
                 val merged = models.associateBy { it.id }.mapValues { (id, m) ->
-                    if (m.badgeLabel == null) m.copy(badgeLabel = _deepSeekModels.value[id]?.badgeLabel) else m
+                    val old = _deepSeekModels.value[id]
+                    m.copy(
+                        badgeLabel = m.badgeLabel ?: old?.badgeLabel,
+                        description = m.description ?: old?.description,
+                    )
                 }
                 _deepSeekModels.value = merged
                 prefs.edit().putString(K_DS_MODELS, merged.values.joinToString("\n") {
@@ -336,6 +346,9 @@ class AccountRepository @Inject constructor(
 
     suspend fun onNotification(method: String, params: JsonObject) {
         when (method) {
+            // Background catalog refresh published a new snapshot: re-read it
+            // (fresh snapshot, so this does not start another listing request).
+            "deepseek.catalog-updated" -> { deepSeekModelsAt = 0; refreshDeepSeekModels() }
             "account.changed" -> params.o("view")?.let(::apply)
             "account.session-expired" -> { clearCache(); _notices.emit(AccountNotice.SessionExpired) }
             "account.signed-out" -> { clearCache(); _state.update { it.copy(signedIn = false, profile = null, balance = null) } }

@@ -523,7 +523,8 @@ private fun AboutSection(vm: SettingsViewModel) {
     SettingsCard {
         val autoDiag by vm.autoDiag.collectAsStateWithLifecycle()
         val autoRunning by vm.autoDiagRunning.collectAsStateWithLifecycle()
-        SettingsRow("自动诊断", autoDiag ?: "正式版已自动逐个恢复账号路由/插件/WorkBuddy，只保留真正触发崩溃的那项禁用；点这里可重新自动检查", divider = false,
+        SettingsRow("自动诊断", (autoDiag ?: "正式版已自动逐个恢复账号路由/插件/WorkBuddy，只保留真正触发崩溃的那项禁用；点这里可重新自动检查") +
+            "\n当前目录阶段 ${vm.catalogStage()}/4（4 完整解耦 · 3 纯JS快照 · 2 请求不发布 · 1 路由开禁目录请求）", divider = false,
             trailing = { DButton(if (autoRunning) "诊断中…" else "重新自动检查", { vm.runAutoDiag() }, variant = BtnVariant.Outline, size = BtnSize.Sm, enabled = !autoRunning) })
     }
     SettingsGroupTitle("引擎诊断标志（高级，手动）")

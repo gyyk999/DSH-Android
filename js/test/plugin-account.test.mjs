@@ -87,18 +87,27 @@ test('account state stream starts when deepseekAccount is present', async () => 
   ctx.effects.forEach(fn => fn())
 })
 
-test('deepseek/models returns the listing badge (snapshot) and description', async () => {
+const settleCatalog = async (resolve) => {
+  for (let i = 0; i < 100; i++) {
+    const out = resolve({})
+    if (!out.refreshing) return out
+    await new Promise(r => setTimeout(r, 5))
+  }
+  throw new Error('catalog refresh never settled')
+}
+
+test('deepseek/models: built-in first, background refresh publishes badge snapshot', async () => {
+  let calls = 0
   const llm = {
     listModels: async (route) => {
+      calls++
       // Account route lists models WITHOUT badges; official route carries the
-      // snapshot badge nested in client_metadata. Both must merge.
+      // snapshot badge. Both must merge, deduped by id.
       if (route === 'deepseek-account') return [
         { provider: route, id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash', description: 'desc' },
         { provider: route, id: 'deepseek-v4-pro', name: 'DeepSeek-V4-Pro' },
       ]
       return [
-        // Real engine 0.3 shape: listing decode already extracted
-        // client_metadata["deepseek-harness"].badge into LlmModelInfo.badge.
         { provider: route, id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash',
           badge: { text: { en: '1214' }, tone: 'info' } },
       ]
@@ -106,13 +115,88 @@ test('deepseek/models returns the listing badge (snapshot) and description', asy
   }
   const ctx = fakeCtx({ llm })
   plugin.apply(ctx, { catalogStage: 4 })
-  const out = await ctx.provided.get('sdkExtensions').resolve('deepseek/models')({})
-  assert.deepEqual(out, { models: [
+  const resolve = ctx.provided.get('sdkExtensions').resolve('deepseek/models')
+  const first = resolve({})
+  assert.equal(first.stage, 4)
+  assert.deepEqual(first.models.map(m => m.id), ['deepseek-flash', 'deepseek-v4-pro'], 'built-in snapshot before any request settles')
+  const out = await settleCatalog(resolve)
+  assert.deepEqual(out.models, [
     { id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash', description: 'desc', badge: { label: '1214', tone: 'info' } },
     { id: 'deepseek-v4-pro', name: 'DeepSeek-V4-Pro' },
-  ], routes: [
+  ])
+  assert.deepEqual(out.routes, [
     { route: 'deepseek-account', count: 2, badges: [] },
     { route: 'deepseek-official', count: 1, badges: ['1214'] },
-  ] })
+  ])
+  assert.ok(Object.isFrozen(out.models) && Object.isFrozen(out.models[0]) && Object.isFrozen(out.models[0].badge), 'snapshot is immutable')
+  const callsAfter = calls
+  resolve({}); resolve({ force: true })
+  assert.equal(calls, callsAfter, 'fresh badge snapshot: no repeat request')
   ctx.effects.forEach(fn => fn())
+})
+
+test('catalog stage 1: route on, no catalog request', async () => {
+  let calls = 0
+  const llm = { listModels: async () => { calls++; return [] } }
+  const ctx = fakeCtx({ llm })
+  plugin.apply(ctx, { catalogStage: 1 })
+  const resolve = ctx.provided.get('sdkExtensions').resolve('deepseek/models')
+  const out = resolve({ force: true })
+  assert.equal(out.stage, 1)
+  assert.equal(out.refreshing, false)
+  assert.deepEqual(out.models.map(m => m.id), ['deepseek-flash', 'deepseek-v4-pro'])
+  assert.equal(calls, 0)
+  ctx.effects.forEach(fn => fn())
+})
+
+test('catalog stage 2: request happens, snapshot not published', async () => {
+  let calls = 0
+  const llm = { listModels: async (route) => { calls++; return [{ provider: route, id: 'deepseek-flash', name: 'X', badge: { text: '1214', tone: 'info' } }] } }
+  const ctx = fakeCtx({ llm })
+  plugin.apply(ctx, { catalogStage: 2 })
+  const resolve = ctx.provided.get('sdkExtensions').resolve('deepseek/models')
+  resolve({ force: true })
+  const out = await settleCatalog(resolve)
+  assert.equal(calls, 2, 'both routes requested')
+  assert.deepEqual(out.routes.map(r => r.count), [1, 1])
+  assert.equal(out.models[0].badge, undefined, 'built-in snapshot untouched')
+  assert.equal(out.loadedAt, 0)
+  ctx.effects.forEach(fn => fn())
+})
+
+test('catalog single-flight + failure keeps old snapshot + 401 gate', async () => {
+  let calls = 0
+  let mode = 'ok'
+  const llm = { listModels: async (route) => {
+    calls++
+    await new Promise(r => setTimeout(r, 10))
+    if (mode === '401' && route === 'deepseek-account') {
+      const e = new Error('unauthorized'); e.code = 'HTTP_401'; throw e
+    }
+    return [{ provider: route, id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash', badge: { text: '1214', tone: 'info' } }]
+  } }
+  const ctx = fakeCtx({ llm })
+  plugin.apply(ctx, { catalogStage: 3 })
+  const resolve = ctx.provided.get('sdkExtensions').resolve('deepseek/models')
+  resolve({}); resolve({}); resolve({})
+  const out = await settleCatalog(resolve)
+  assert.equal(calls, 2, 'concurrent calls share one refresh')
+  assert.equal(out.models[0].badge.label, '1214')
+  mode = '401'
+  // Force a stale refresh by disposing is not possible; use a fresh plugin
+  // instance to check the 401 gate on its own.
+  ctx.effects.forEach(fn => fn())
+  calls = 0
+  const ctx2 = fakeCtx({ llm })
+  plugin.apply(ctx2, { catalogStage: 3 })
+  const resolve2 = ctx2.provided.get('sdkExtensions').resolve('deepseek/models')
+  resolve2({})
+  const out2 = await settleCatalog(resolve2)
+  assert.equal(out2.routes[0].error, 'HTTP_401')
+  assert.equal(out2.models[0].badge.label, '1214', 'official success still publishes, old badge kept')
+  const callsAfter401 = calls
+  resolve2({}); resolve2({})
+  await new Promise(r => setTimeout(r, 30))
+  assert.equal(calls, callsAfter401, '401: no automatic retry')
+  ctx2.effects.forEach(fn => fn())
 })

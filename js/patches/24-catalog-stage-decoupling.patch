@@ -1,0 +1,105 @@
+DSH-Android patch 24: catalog stage decoupling for the DeepSeek routes
+(0.3 signal-11 isolation, 2026-12-18). DSH_CATALOG_STAGE is set by the app
+per engine start: 1 = route registered, no /models catalog request at all
+(connect/discover answer from the built-in catalog); 2 = request, caller
+does not publish; 3 = pure-JS snapshot replacement in android-account
+(connect still waits on the listing, upstream behaviour); 4 = full logic
+(connect returns the current snapshot immediately, listing refreshes in
+the background; default when unset). listModels gains an AbortSignal that
+reaches ModelListingCache.view: aborting abandons the wait, the shared
+single-flight load continues under its own deadline (upstream design).
+
+--- a/@deepseek-ai/dsh-llm/lib/index.js
++++ b/@deepseek-ai/dsh-llm/lib/index.js
+@@ -2125,8 +2125,8 @@
+ 		* @param provider - registered provider route to inspect.
+ 		* @returns detached model metadata in adapter-preferred order.
+ 		*/
+-		async listModels(provider) {
+-			const models = await this.registration(provider).adapter.listModels(provider);
++		async listModels(provider, signal) {
++			const models = await this.registration(provider).adapter.listModels(provider, signal);
+ 			const seen = /* @__PURE__ */ new Set();
+ 			return models.map((model) => {
+ 				if (typeof model.provider !== "string" || model.provider !== provider || typeof model.id !== "string" || model.id.length === 0 || typeof model.name !== "string" || model.name.length === 0 || model.description !== void 0 && typeof model.description !== "string" || seen.has(model.id)) throw new LlmError(`adapter returned invalid or duplicate model metadata for provider "${provider}"`, "INVALID_CATALOG");
+--- a/@deepseek-ai/dsh-llm-deepseek/lib/index.js
++++ b/@deepseek-ai/dsh-llm-deepseek/lib/index.js
+@@ -2248,8 +2248,8 @@
+ 	providerRetryPolicy(_provider) {
+ 		return this.dependencies.options().retryPolicy;
+ 	}
+-	async listModels(provider) {
+-		return this.dependencies.discoverModels?.(provider) ?? [];
++	async listModels(provider, signal) {
++		return this.dependencies.discoverModels?.(provider, signal) ?? [];
+ 	}
+ 	async resolveModel(provider, model, signal) {
+ 		return modelInfo(await this.connection(signal), provider, model);
+--- a/@deepseek-ai/dsh-llm-deepseek-account/lib/index.js
++++ b/@deepseek-ai/dsh-llm-deepseek-account/lib/index.js
+@@ -205,14 +205,27 @@
+ 	registerDeepSeekProvider(ctx, PROVIDER, {
+ 		providerName: "DeepSeek Account",
+ 		options: () => connectionOf(catalog.current()),
+-		connect: async (signal) => connectionOf(await catalog.view(settings().catalog, signal)),
++		connect: async (signal) => {
++			// DSH-Android patch 24: catalog stage 1 = route on, no catalog request
++			// (built-in catalog only); stage 4 = full decoupling, connect returns the
++			// current snapshot at once and refreshes the listing in the background.
++			const stage = Number(process.env.DSH_CATALOG_STAGE);
++			if (stage === 1) return connectionOf(catalog.current());
++			if (stage === 4 || ![1, 2, 3, 4].includes(stage)) {
++				catalog.view(settings().catalog).catch(() => {});
++				return connectionOf(catalog.current());
++			}
++			return connectionOf(await catalog.view(settings().catalog, signal));
++		},
+ 		resolveAuth,
+ 		missingCredential,
+ 		admit: (connection, model) => {
+ 			refuseListedModel(model, connection.catalog.refusals.get(model));
+ 		},
+-		discoverModels: async (provider) => {
+-			const view = await catalog.view(settings().catalog);
++		discoverModels: async (provider, signal) => {
++			const view = Number(process.env.DSH_CATALOG_STAGE) === 1
++				? catalog.current()
++				: await catalog.view(settings().catalog, signal);
+ 			if (!view.authenticated) return [];
+ 			const { offered, badges } = discovered(view).catalog;
+ 			return offered.map((model) => catalogModelInfo(provider, model, badges.get(model.id)));
+--- a/@deepseek-ai/dsh-llm-deepseek-api-key/lib/index.js
++++ b/@deepseek-ai/dsh-llm-deepseek-api-key/lib/index.js
+@@ -132,6 +132,14 @@
+ 		connect: async (signal) => {
+ 			const connection = options();
+ 			if (connection.listing === void 0) return connectionOf(connection, void 0);
++			// DSH-Android patch 24: see llm-deepseek-account (stage 1 no request,
++			// stage 4 background refresh, connect never waits on the listing).
++			const stage = Number(process.env.DSH_CATALOG_STAGE);
++			if (stage === 1) return connectionOf(connection, listings.current());
++			if (stage === 4 || ![1, 2, 3, 4].includes(stage)) {
++				listings.view(connection.listing).catch(() => {});
++				return connectionOf(connection, listings.current());
++			}
+ 			let view;
+ 			try {
+ 				view = await listings.view(connection.listing, signal);
+@@ -146,13 +154,15 @@
+ 		admit: (connection, model) => {
+ 			refuseListedModel(model, connection.refusals.get(model));
+ 		},
+-		discoverModels: async (provider) => {
++		discoverModels: async (provider, signal) => {
+ 			const connection = options();
+ 			if (connection.listing === void 0) {
+ 				if (await resolveAuth(connection, connection.baseURL) === void 0) return [];
+ 				return connection.models.map((model) => catalogModelInfo(provider, model));
+ 			}
+-			const view = await listings.view(connection.listing);
++			const view = Number(process.env.DSH_CATALOG_STAGE) === 1
++				? listings.current()
++				: await listings.view(connection.listing, signal);
+ 			if (!view.authenticated) return [];
+ 			const { offered, badges } = connectionOf(connection, view);
+ 			return offered.map((model) => catalogModelInfo(provider, model, badges.get(model.id)));
