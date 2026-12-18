@@ -132,7 +132,8 @@ class EngineManager @Inject constructor(
     val restarts = RestartPolicy()
 
     /** The DeepSeek route: the account only without an API key (dsh's `initializeDefaultModel` precedence). */
-    private fun deepSeekRoute(hasKey: Boolean) = if (!hasKey && account.get().signedIn) "deepseek-account" else "deepseek-official"
+    private fun deepSeekRoute(hasKey: Boolean) =
+        if (!hasKey && account.get().signedIn && !EngineDiagFlags.disableAccountRoute(context)) "deepseek-account" else "deepseek-official"
 
     /** The default model's route (`initialize`; conversations send their own, [sessionRoute]). */
     private fun wantedRoute(st: io.github.jackwener.dsh.core.data.Settings, hasKey: Boolean): EngineRoute =
@@ -147,15 +148,40 @@ class EngineManager @Inject constructor(
     /** web_search needs a DeepSeek credential: the API key, or the account while on the account route. */
     private fun webSearch(st: io.github.jackwener.dsh.core.data.Settings, hasKey: Boolean) = hasKey || st.choice.isDeepSeek
 
-    private fun profilePatch(st: io.github.jackwener.dsh.core.data.Settings, hasKey: Boolean) = io.github.jackwener.dsh.core.extensions.appendPatchRows(
-        renderProfilePatch(st.providers, webSearch(st, hasKey), io.github.jackwener.dsh.core.provider.appProductToken(io.github.jackwener.dsh.BuildConfig.VERSION_NAME),
-            // Plugins' own sessions take the default (the stored levels: the patch must not depend on what this process reported).
-            defaultModel = SessionModels.route(SessionModels.default(st), st, st.reasoningCatalog, deepSeekRoute(hasKey))),
-        io.github.jackwener.dsh.core.extensions.ExtensionsEngineInputs.patchRows(st.mcpServers, File(context.filesDir, "dsh-home").path) +
-            // Auto-diagnosis round 2: prime-suspect native chain off (office-kit -> libreoffice-kit -> koffi).
+    private fun profilePatch(st: io.github.jackwener.dsh.core.data.Settings, hasKey: Boolean): String {
+        // Round 3 step b: workbuddy provider not written at all.
+        val providers = if (EngineDiagFlags.disableWorkbuddy(context)) st.providers.filter { it.id != "workbuddy" } else st.providers
+        val defaultModel = SessionModels.route(SessionModels.default(st), st, st.reasoningCatalog, deepSeekRoute(hasKey))
+            .let { if (it.provider == "workbuddy" && EngineDiagFlags.disableWorkbuddy(context))
+                EngineRoute(deepSeekRoute(hasKey), io.github.jackwener.dsh.core.provider.DEFAULT_DEEPSEEK_MODEL, st.effort.id) else it }
+        // Default fix (round 3): stale kernel slots / device profile still carry
+        // modelsTimeoutMs: 1 (the pre-0.3 cold-start shrink); in 0.3 that is the
+        // /models listing request's own deadline, so every fetch aborted at 1 ms
+        // and the snapshot badge (1214) never arrived. The app layer is the top
+        // overlay, so pinning the upstream default (5000) here reaches every
+        // slot. Diagnosis step a raises it to 30000 to tell a slow listing /
+        // abort path apart from the post-boot crash. Row ids verified in the
+        // staged 0.3 tree (dsh-base cordis.patch.yml); both rows also exist in
+        // 0.2.1-rc.5 (rollback kernel), where 5000 is likewise the default.
+        val listingMs = EngineDiagFlags.modelsTimeoutMs(context).takeIf { it > 0 } ?: 5000
+        val diagRows = buildString {
+            append("- id: llm-deepseek\n  config: {\"modelsTimeoutMs\":$listingMs}\n")
+            // Step d disables this row below; never emit both entries for one id.
+            if (!EngineDiagFlags.disableAccountRoute(context))
+                append("- id: llm-deepseek-account\n  config: {\"modelsTimeoutMs\":$listingMs}\n")
+            // Round 2: prime-suspect native chain off (office-kit -> libreoffice-kit -> koffi).
             if (EngineDiagFlags.disableOffice(context))
-                "- id: office-kit\n  disabled: true\n- id: tool-document\n  disabled: true\n"
-            else "")
+                append("- id: office-kit\n  disabled: true\n- id: tool-document\n  disabled: true\n")
+            // Round 3 step d: account route off, deepseek-official only.
+            if (EngineDiagFlags.disableAccountRoute(context))
+                append("- id: android-account\n  disabled: true\n- id: llm-deepseek-account\n  disabled: true\n")
+        }
+        return io.github.jackwener.dsh.core.extensions.appendPatchRows(
+            renderProfilePatch(providers, webSearch(st, hasKey), io.github.jackwener.dsh.core.provider.appProductToken(io.github.jackwener.dsh.BuildConfig.VERSION_NAME),
+                // Plugins' own sessions take the default (the stored levels: the patch must not depend on what this process reported).
+                defaultModel = defaultModel),
+            io.github.jackwener.dsh.core.extensions.ExtensionsEngineInputs.patchRows(st.mcpServers, File(context.filesDir, "dsh-home").path) + diagRows)
+    }
 
     /** Provider keys and secret header values, plus the extensions' environment (plugin registries, MCP header secrets): env var name → value. */
     private fun providerKeys(st: io.github.jackwener.dsh.core.data.Settings): Map<String, String> {
@@ -434,17 +460,29 @@ class EngineManager @Inject constructor(
      * and would fight the diagnosis loop. Caller restarts the previous
      * kernel itself when every trial fails.
      */
-    suspend fun tryKernel(slotId: String, backup: Boolean): Boolean = mutex.withLock {
+    /** One auto-diagnosis trial's outcome; [crashed] separates a native signal death from an initialize failure. */
+    data class TrialResult(val ok: Boolean, val crashed: Boolean, val detail: String)
+
+    suspend fun tryKernel(slotId: String, backup: Boolean): TrialResult = mutex.withLock {
         withContext(Dispatchers.IO) { KernelManager.beginSwitch(context, slotId, backup) }
         shutdownLocked()
+        val t0 = System.currentTimeMillis()
         try {
             startLocked(settings.current(), secrets.read() != null)
-            true
+            TrialResult(true, false, "")
         } catch (e: Exception) {
             Log.w(TAG, "auto-diag trial $slotId failed; pointer rolled back", e)
             withContext(Dispatchers.IO) { KernelManager.rollbackSwitch(context) }
             shutdownLocked()
-            false
+            // A signal death leaves a fresh SIGNALED/CRASH_NATIVE exit record;
+            // an initialize failure (e.g. deepseek-official with no key, step d)
+            // leaves none and must not be reported as a crash. Give the system
+            // a moment to record the exit before judging.
+            delay(2_000)
+            EngineDiagnostics.collectExitInfo(context)
+            val exit = EngineDiagnostics.exitRecords(context).firstOrNull()
+                ?.takeIf { it.time >= t0 - 5_000 && (it.summary.contains("SIGNALED") || it.summary.contains("CRASH_NATIVE")) }
+            TrialResult(false, exit != null, exit?.summary ?: (e.message ?: e.javaClass.simpleName))
         }
     }
 

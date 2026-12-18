@@ -50,8 +50,16 @@
 
 # The official DeepSeek routes follow the account's `/models` listing (snapshot
 # badge e.g. "1214"). Do NOT shrink modelsTimeoutMs: in engine 0.3 it is the
-# listing request's own deadline, so 1 ms aborted every fetch and the badge
-# never arrived. The upstream default (5 s) stands.
+# listing request's own deadline, so the pre-0.3 cold-start shrink to 1 ms
+# aborted every fetch and the badge never arrived. Pin the upstream default
+# (5 s) explicitly; the app layer repeats it on top of every layer so stale
+# kernel slots / device profiles carrying 1 ms are overridden too.
+- id: llm-deepseek
+  config:
+    modelsTimeoutMs: 5000
+- id: llm-deepseek-account
+  config:
+    modelsTimeoutMs: 5000
 
 # The skill catalog (a user message in every conversation with skills on) lists name + one line
 # per skill; dsh allows 500 characters per description. 250 keeps the "use when …" part of

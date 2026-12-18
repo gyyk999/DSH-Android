@@ -87,7 +87,28 @@ object EngineDiagnostics {
             .flatMap { f -> f.readLines().filter { it.contains("[boot-stage]") }.map { "${f.name}: $it" } }
     }.getOrDefault(emptyList())
 
-    /** Full crash evidence for export, untruncated: exit records + tombstone protobuf as base64. */
+    /**
+     * Newest Node fatal-error report in full (round 3): --report-on-fatalerror
+     * with --report-directory pinned to the logs dir (EngineService passes
+     * [logsDir] to EngineRuntimeEnv.nodeArgv). environmentVariables is stripped
+     * before export (it can carry provider keys under arbitrary env names);
+     * everything else, nativeStack included, is verbatim. Null when no report
+     * exists: a synchronous SIGSEGV runs no Node fatal-error handler, so its
+     * absence is itself recorded by the caller, not silently omitted.
+     */
+    fun fatalReportFull(context: Context): Pair<String, String>? = runCatching {
+        val newest = logsDir(context).listFiles { f -> f.name.startsWith("report.") && f.name.endsWith(".json") }
+            .orEmpty().maxByOrNull { it.lastModified() } ?: return null
+        val raw = newest.readText()
+        val body = runCatching {
+            val json = org.json.JSONObject(raw)
+            json.remove("environmentVariables")
+            json.toString(2)
+        }.getOrDefault(raw)
+        newest.name to body
+    }.getOrNull()
+
+    /** Full crash evidence for export: exit records, tombstones, fatal report, rotated log tails. */
     fun fullCrashEvidence(context: Context): String = buildString {
         collectExitInfo(context)
         append("== boot-stage markers (last = where boot died) ==\n")
@@ -101,6 +122,24 @@ object EngineDiagnostics {
                 append("\n== ${f.name} base64 (protobuf; decode pbtombstone/ndk-stack) ==\n")
                 append(android.util.Base64.encodeToString(f.readBytes(), android.util.Base64.NO_WRAP)).append("\n")
             }
+        append("\n== node fatal report (newest report.*.json, full; environmentVariables stripped) ==\n")
+        val report = fatalReportFull(context)
+        if (report == null) {
+            append("(none in logs dir: --report-on-fatalerror + --report-directory=logs is pinned at argv, ")
+            append("but a synchronous SIGSEGV runs no Node fatal-error handler, so no report is written for signal 11)\n")
+        } else {
+            append("file: ${report.first}\n").append(report.second).append("\n")
+        }
+        // The crashed run's log rotates on the next start (rollback included),
+        // so the export's current-log tail alone can miss the crash; carry the
+        // two rotated tails too.
+        listOf("engine.log.1", "engine.log.2").forEach { name ->
+            val f = File(logsDir(context), name)
+            if (f.exists() && f.length() > 0) {
+                append("\n== $name (tail) ==\n")
+                append(runCatching { f.readText().takeLast(200_000) }.getOrDefault("(unreadable)")).append("\n")
+            }
+        }
     }
 
     data class ExitRecord(val time: Long, val summary: String, val file: File)
@@ -145,6 +184,16 @@ object EngineDiagnostics {
         text.append('\n')
         text.append("pid=${info.pid} importance=${info.importance} pss=${info.pss}kB rss=${info.rss}kB\n")
         val trace = runCatching { info.traceInputStream?.use { it.readBytes() } }.getOrNull()
+        if (trace == null || trace.isEmpty()) {
+            // Round 3: say why there is no tombstone instead of leaving a blank.
+            text.append(when (info.reason) {
+                ApplicationExitInfo.REASON_SIGNALED ->
+                    "trace: (empty — the system attaches a tombstone only to REASON_CRASH_NATIVE; REASON_SIGNALED carries none)\n"
+                ApplicationExitInfo.REASON_CRASH_NATIVE ->
+                    "trace: (empty — CRASH_NATIVE without a readable tombstone stream)\n"
+                else -> "trace: (empty)\n"
+            })
+        }
         if (trace != null && trace.isNotEmpty()) {
             // SIGNALED (signal 11) can carry the same protobuf tombstone as CRASH_NATIVE;
             // binary trace (non-text) is saved raw either way, never decoded as UTF-8.

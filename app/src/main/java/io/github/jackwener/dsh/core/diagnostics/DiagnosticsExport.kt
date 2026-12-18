@@ -19,7 +19,7 @@ import java.util.Locale
 object DiagnosticsExport {
     const val FOLDER = "DSH-Android"
     /** Characters of engine log appended (the newest run, else the previous one). */
-    const val LOG_CHARS = 200_000
+    const val LOG_CHARS = 1_000_000
 
     /** The file's text: the (already redacted) report, then the redacted log tail. */
     fun text(report: String, logTail: String?): String = buildString {

@@ -43,4 +43,25 @@ object EngineDiagFlags {
     // via app-layer patch rows written by EngineManager.profilePatch.
     fun disableOffice(c: Context) = prefs(c).getBoolean("disable_office", false)
     fun setDisableOffice(c: Context, on: Boolean) = prefs(c).edit().putBoolean("disable_office", on).commit()
+
+    // Round 3 (2026-12-18): boot reaches runCli returned (heap 63MB) and dies
+    // after it, last log line the DeepSeek /models listing timing out after
+    // 1 ms. Steps isolate post-boot triggers via app-layer patch rows
+    // (EngineManager.profilePatch); row ids verified in the staged 0.3 tree:
+    // llm-deepseek / llm-deepseek-account (dsh-base), android-account
+    // (bundle-android), llm-service-lite providers (workbuddy).
+    /** Listing deadline override for both DeepSeek routes; 0 = default fix (5000). */
+    fun modelsTimeoutMs(c: Context) = prefs(c).getInt("models_timeout_ms", 0)
+    fun setModelsTimeoutMs(c: Context, ms: Int) = prefs(c).edit().putInt("models_timeout_ms", ms).commit()
+    /** Drop the workbuddy provider from the app-layer patch (round 3 step b). */
+    fun disableWorkbuddy(c: Context) = prefs(c).getBoolean("disable_workbuddy", false)
+    fun setDisableWorkbuddy(c: Context, on: Boolean) = prefs(c).edit().putBoolean("disable_workbuddy", on).commit()
+    /** Disable android-account + llm-deepseek-account, force deepseek-official (step d). */
+    fun disableAccountRoute(c: Context) = prefs(c).getBoolean("disable_account_route", false)
+    fun setDisableAccountRoute(c: Context, on: Boolean) = prefs(c).edit().putBoolean("disable_account_route", on).commit()
+    /** Clear every round-2/3 diagnostic switch (all-fail rollback / interrupt). */
+    fun clearAll(c: Context) {
+        setFlags(c, emptyList()); setDisableOffice(c, false)
+        setModelsTimeoutMs(c, 0); setDisableWorkbuddy(c, false); setDisableAccountRoute(c, false)
+    }
 }

@@ -264,11 +264,18 @@ class SettingsViewModel @Inject constructor(
     val autoDiagRunning = MutableStateFlow(false)
 
     /**
-     * One-tap diagnosis round 2 (Evan 2026-12-18: six single flags all failed on
-     * device, Android 17): steps in order, first that boots stays and says why.
-     * 1 disable office-kit/tool-document alone; 2 six flags together;
-     * 3 six + --no-turbofan; 4 upstream compatibility set (diagnosis only);
-     * 5 office off + compatibility set. All fail: clear, roll back, export hint.
+     * One-tap diagnosis round 3 (2026-12-18: round 2's five steps all crashed;
+     * boot finishes — runCli returned, heap 63MB — and dies after it, last log
+     * line the DeepSeek /models listing timing out after 1 ms). Steps are
+     * cumulative, each removing one more post-boot suspect; first that boots
+     * stays and says why:
+     * a listing deadline 1 ms -> 30000 (both DeepSeek routes; the 5000 default
+     *   fix already applies to every start, this tells a slow/aborted listing
+     *   apart); b + workbuddy provider not written; c + safe mode (all
+     *   third-party plugins paused); d + android-account/llm-deepseek-account
+     *   disabled, deepseek-official route (no key = initialize failure, shown
+     *   separately from a crash). All fail: clear, roll back, export hint
+     *   (full diagnostics now include the Node fatal report when one exists).
      */
     fun runAutoDiag() {
         if (autoDiagRunning.value) return
@@ -283,32 +290,39 @@ class SettingsViewModel @Inject constructor(
                         KernelManager.displayVersion(a.version), KernelManager.displayVersion(b.version)) }
                 if (target == null) { autoDiag.value = "没有可试的内核"; return@launch }
                 val ver = KernelManager.displayVersion(target.version)
-                data class Step(val label: String, val flags: List<String>, val officeOff: Boolean)
+                data class Step(val label: String, val apply: () -> Unit)
                 val steps = listOf(
-                    Step("禁用 office-kit/tool-document（原生链嫌疑）", emptyList(), true),
-                    Step("六个标志一起", diag.SIX, false),
-                    Step("六个标志 + --no-turbofan", diag.SIX + "--no-turbofan", false),
-                    Step("兼容模式全集（仅定位，会变慢）", diag.COMPAT, false),
-                    Step("禁用 office + 兼容全集", diag.COMPAT, true),
+                    Step("模型目录拉取放宽（modelsTimeoutMs 1ms→30000，1214 徽标链）") {
+                        diag.clearAll(context); diag.setModelsTimeoutMs(context, 30_000)
+                    },
+                    Step("再禁用 workbuddy provider") { diag.setDisableWorkbuddy(context, true) },
+                    Step("再安全模式（暂停全部第三方插件）") {
+                        io.github.jackwener.dsh.core.extensions.SafeModeRequest.request()
+                    },
+                    Step("再禁账号路由（android-account + deepseek-account），走 deepseek-official") {
+                        diag.setDisableAccountRoute(context, true)
+                    },
                 )
+                val outcomes = mutableListOf<String>()
                 for ((i, step) in steps.withIndex()) {
-                    autoDiag.value = "正在自动试第 ${i + 1}/${steps.size} 步：${step.label}（内核 $ver）…"
-                    diag.setFlags(context, step.flags)
-                    diag.setDisableOffice(context, step.officeOff)
-                    if (engine.tryKernel(target.id, backup = i == 0)) {
+                    autoDiag.value = "正在自动试第 ${i + 1}/${steps.size} 步：${step.label}（内核 $ver）…" +
+                        if (outcomes.isEmpty()) "" else "\n已试：" + outcomes.joinToString("；")
+                    step.apply()
+                    val r = engine.tryKernel(target.id, backup = i == 0)
+                    if (r.ok) {
                         autoDiag.value = "成功：第 ${i + 1} 步「${step.label}」能启动 $ver，已停在这个状态上" +
-                            if (step.flags.contains("--no-turbofan")) "。注意这含关优化层，JS 会变慢，仅作定位" else ""
+                            if (i == 0) "。模型目录超时已放宽，1214 徽标链恢复" else ""
                         return@launch
                     }
+                    outcomes += "第 ${i + 1} 步" + if (r.crashed) "仍崩（${r.detail.take(80)}）" else "初始化失败、没崩（${r.detail.take(80)}）"
                 }
-                diag.setFlags(context, emptyList())
-                diag.setDisableOffice(context, false)
-                autoDiag.value = "五步都试完了，$ver 还是起不来，已回滚旧内核。点上方「复制诊断信息」→「导出到文件」，把完整诊断文件发我"
+                diag.clearAll(context)
+                autoDiag.value = "四步都试完了，$ver 还是起不来，已回滚旧内核。" + outcomes.joinToString("；") +
+                    "。点上方「复制诊断信息」→「分享完整诊断文件」（含 fatal report），把完整诊断文件发我"
                 runCatching { engine.restartActiveKernel() }
             } catch (e: Exception) {
-                diag.setFlags(context, emptyList())
-                diag.setDisableOffice(context, false)
-                autoDiag.value = "自动诊断中断：${e.message ?: e.javaClass.simpleName}，点上方「复制诊断信息」导出发我"
+                diag.clearAll(context)
+                autoDiag.value = "自动诊断中断：${e.message ?: e.javaClass.simpleName}，点上方「复制诊断信息」→「分享完整诊断文件」发我"
                 runCatching { engine.restartActiveKernel() }
             } finally { autoDiagRunning.value = false }
         }
