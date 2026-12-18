@@ -222,21 +222,47 @@ class SessionStore @Inject constructor(
             return
         }
         val startedAt = s.runStartedAt ?: System.currentTimeMillis()
-        val step = when {
-            s.approval != null -> context.getString(R.string.notif_approval_title) + "：" + s.approval.toolName
+        val step = liveStep(s)
+        val sig = "${s.title}|${step.hashCode()}|${step.length}|${s.approval?.requestKey}|$startedAt"
+        if (livePosted.put(id, sig) == sig) return
+        runCatching { SessionNotices.live(context, id, s.title, step, startedAt, s.approval?.requestKey) }
+            .onFailure { android.util.Log.w(TAG, "live update failed", it) }
+    }
+
+    /**
+     * The island's full text, untruncated: the current status line, then this turn's reasoning,
+     * tool calls (with arguments and results) and reply text in order. The chip shows the first
+     * line; expanding the island shows all of it (BigTextStyle).
+     */
+    private fun liveStep(s: SessionLive): String {
+        val headline = when {
+            s.approval != null -> context.getString(R.string.notif_approval_title) + "：" + s.approval.toolName +
+                listOfNotNull(s.approval.reason?.takeIf { it.isNotBlank() }, s.approval.arguments?.takeIf { it.isNotBlank() })
+                    .joinToString("\n", prefix = if (s.approval.reason.isNullOrBlank() && s.approval.arguments.isNullOrBlank()) "" else "\n")
             s.question != null -> context.getString(R.string.notif_question_title)
             s.permission != null || s.takeover != null -> context.getString(R.string.act_question_live)
             s.waitingForUnlock -> context.getString(R.string.notif_unlock_title)
             s.waitingForNetwork -> context.getString(R.string.live_waiting_network)
             s.startingEngine -> context.getString(R.string.starting_engine)
-            else -> s.events.asReversed().take(50).firstOrNull { it.type == "tool/call" }
-                ?.data?.s("name")?.let { context.getString(R.string.live_step_tool, it) }
-                ?: context.getString(R.string.live_thinking)
+            else -> null
         }
-        val sig = "${s.title}|$step|${s.approval?.requestKey}|$startedAt"
-        if (livePosted.put(id, sig) == sig) return
-        runCatching { SessionNotices.live(context, id, s.title, step, startedAt, s.approval?.requestKey) }
-            .onFailure { android.util.Log.w(TAG, "live update failed", it) }
+        val turn = Projector.conversation(s.events, running = true).turns.lastOrNull()
+        val body = turn?.blocks.orEmpty().mapNotNull { b ->
+            when (b) {
+                is Block.Reasoning -> context.getString(R.string.live_reasoning) + "\n" + b.text
+                is Block.Text -> b.text
+                is Block.Tool -> buildString {
+                    append(context.getString(R.string.live_tool_call, b.name))
+                    if (b.arguments.isNotBlank()) append("\n").append(b.arguments)
+                    b.result?.takeIf { it.isNotBlank() }?.let { append("\n").append(it) }
+                    b.error?.takeIf { it.isNotBlank() && it != b.result }?.let { append("\n").append(it) }
+                }
+                else -> null
+            }?.takeIf { it.isNotBlank() }
+        }
+        val status = headline ?: (turn?.blocks?.filterIsInstance<Block.Tool>()?.lastOrNull { it.state == ToolState.Running }
+            ?.let { context.getString(R.string.live_step_tool, it.name) } ?: context.getString(R.string.live_thinking))
+        return (listOf(status) + body).joinToString("\n\n")
     }
 
     /** 45秒 / 3分20秒 / 1时5分, for the completed island's 用时. */

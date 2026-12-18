@@ -35,6 +35,8 @@
     <string name="live_duration_s">%1$ds</string>
     <string name="live_duration_ms">%1$dm %2$ds</string>
     <string name="live_duration_hm">%1$dh %2$dm</string>
+    <string name="live_reasoning">Reasoning:</string>
+    <string name="live_tool_call">Tool call %1$s:</string>
     <string name="notif_rule_ran">Automation: %1$s</string>
     <string name="restricted_hint">Can\'t turn it on? Android blocks this for apps installed outside an app store. Open App info → ⋮ → “Allow restricted settings”, then try again.</string>
     <string name="new_session">New Session</string>

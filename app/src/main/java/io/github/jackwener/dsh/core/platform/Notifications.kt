@@ -136,8 +136,9 @@ object Notifications {
         val b = NotificationCompat.Builder(context, CHANNEL_TASKS)
             .setSmallIcon(R.drawable.ic_stat_dsh)
             .setContentTitle(title)
-            .setContentText(text)
-            .setStyle(NotificationCompat.ProgressStyle().setProgressIndeterminate(true))
+            .setContentText(text.lineSequence().firstOrNull() ?: text)
+            // BigText so the expanded island shows the whole step (reasoning, tool calls) untruncated.
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
