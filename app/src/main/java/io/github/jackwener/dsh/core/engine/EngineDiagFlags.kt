@@ -76,9 +76,20 @@ object EngineDiagFlags {
      */
     fun catalogStage(c: Context) = prefs(c).getInt("catalog_stage", 4)
     fun setCatalogStage(c: Context, v: Int) = prefs(c).edit().putInt("catalog_stage", v).commit()
-    /** Auto-restore finished once (v3 = four-stage catalog validation); no diagnosis tap needed. */
-    fun restoreDone(c: Context) = prefs(c).getBoolean("auto_restore_v3_done", false)
-    fun setRestoreDone(c: Context, on: Boolean) = prefs(c).edit().putBoolean("auto_restore_v3_done", on).commit()
+    /** Auto-restore finished once (v4 = account init-stage bisection); no diagnosis tap needed. */
+    fun restoreDone(c: Context) = prefs(c).getBoolean("auto_restore_v4_done", false)
+    fun setRestoreDone(c: Context, on: Boolean) = prefs(c).edit().putBoolean("auto_restore_v4_done", on).commit()
+    /**
+     * Account-route init stage (patch 25, 2026-12-18): catalog stage 1 still
+     * signal-11'd, so the crash is in llm-deepseek-account registration.
+     * Cumulative skips: 1 task-cancellation, 2 +auth connect, 3 +directory,
+     * 4 +lazy listing cache, 5 +provider registration (official fallback).
+     */
+    fun accountInitStage(c: Context) = prefs(c).getInt("account_init_stage", 0)
+    fun setAccountInitStage(c: Context, v: Int) = prefs(c).edit().putInt("account_init_stage", v).commit()
+    /** Init stage proven alive on device; -1 = not yet. Once set, auto-restore never re-runs trials on launch. */
+    fun accountInitValidatedStage(c: Context) = prefs(c).getInt("account_init_validated_stage", -1)
+    fun setAccountInitValidatedStage(c: Context, v: Int) = prefs(c).edit().putInt("account_init_validated_stage", v).commit()
     /** Stage whose forced catalog probe actually exercised the account listing and survived; 0 = not yet. */
     fun catalogValidatedStage(c: Context) = prefs(c).getInt("catalog_validated_stage", 0)
     fun setCatalogValidatedStage(c: Context, v: Int) = prefs(c).edit().putInt("catalog_validated_stage", v).commit()

@@ -1,0 +1,98 @@
+DSH-Android patch 25: deepseek-account init bisection (2026-12-18).
+Catalog stage 1 (route on, no catalog request) still signal-11s on device,
+so the crash is in llm-deepseek-account registration/init, not the listing.
+DSH_ACCOUNT_INIT_STAGE cumulatively skips init sub-steps (auto-tried by the
+app, first survivor kept): 1 no task-cancellation install (0.3-new),
+2 +no deepseekAuth.connect (0.3-new), 3 +no configurable-provider
+directory, 4 +lazy ModelListingCache (created on first catalog view),
+5 +no registerDeepSeekProvider (route absent, deepseek-official fallback).
+Unset/0 = stock. Applies after patch 24.
+
+--- a/@deepseek-ai/dsh-llm-deepseek-account/lib/index.js
++++ b/@deepseek-ai/dsh-llm-deepseek-account/lib/index.js
+@@ -111,10 +111,22 @@
+ /** Console tag of listing diagnostics; product profiles mount no console exporter for `ctx.logger`. */
+ const LOG_TAG = "[llm-deepseek-account]";
+ function apply(ctx, config) {
++	// DSH-Android patch 25: account-route init bisection (2026-12-18). Stage 1
++	// of the catalog experiment (route on, no catalog request) still died with
++	// signal 11, so the crash is in this plugin's registration/init, not the
++	// listing. DSH_ACCOUNT_INIT_STAGE cumulatively skips init sub-steps:
++	// 1 no task-cancellation install, 2 +no deepseekAuth.connect,
++	// 3 +no configurable-provider directory, 4 +lazy listing cache,
++	// 5 +no provider registration (route absent, official fallback).
++	// Unset/0 = stock behaviour.
++	const initStage = [0, 1, 2, 3, 4, 5].includes(Number(process.env.DSH_ACCOUNT_INIT_STAGE)) ? Number(process.env.DSH_ACCOUNT_INIT_STAGE) : 0;
++	const initLog = (step) => process.stderr.write(`[account-init] stage=${initStage} step=${step}\n`);
++	initLog("apply");
+ 	const environment = launchEnvironmentOf(ctx);
+ 	const settings = () => resolveAccountOptions(plainAccountOptions(config), environment);
+ 	settings();
+-	ctx.effect(() => ctx.deepseekAuth.connect("account", PROVIDER, () => ({ baseURL: settings().protocol.baseURL })), "llm-deepseek-account: account deployment");
++	if (initStage < 2) ctx.effect(() => ctx.deepseekAuth.connect("account", PROVIDER, () => ({ baseURL: settings().protocol.baseURL })), "llm-deepseek-account: account deployment");
++	else initLog("skip-auth-connect");
+ 	const supported = resolveAdapterOptions({}).models;
+ 	/**
+ 	* The account sign-in `ctx.deepseekAuth` releases for one destination under the deployment at `baseURL`; absent
+@@ -156,10 +168,27 @@
+ 		};
+ 	};
+ 	const missingCredential = () => new LlmError("Sign in to DeepSeek to use the account provider. The request destination must allow account authentication.", "ACCOUNT_SIGN_IN_REQUIRED");
+-	const catalog = createModelListingCache(ctx, name, PROVIDER, {
+-		settings: () => settings().catalog,
+-		credential: (url) => requestCredential(settings().protocol.baseURL, url)
+-	});
++	let catalogInstance;
++	const catalog = {
++		current: () => catalogInstance ? catalogInstance.current() : { authenticated: false, listing: void 0 },
++		view: (catSettings, signal) => {
++			if (!catalogInstance) {
++				initLog("create-listing-cache");
++				catalogInstance = createModelListingCache(ctx, name, PROVIDER, {
++					settings: () => settings().catalog,
++					credential: (url) => requestCredential(settings().protocol.baseURL, url)
++				});
++			}
++			return catalogInstance.view(catSettings, signal);
++		}
++	};
++	if (initStage < 4) {
++		initLog("create-listing-cache");
++		catalogInstance = createModelListingCache(ctx, name, PROVIDER, {
++			settings: () => settings().catalog,
++			credential: (url) => requestCredential(settings().protocol.baseURL, url)
++		});
++	} else initLog("lazy-listing-cache");
+ 	let loggedListing;
+ 	/** Resolve the catalog, reporting each listing's hidden entries and dropped badges once. */
+ 	const connectionOf = (view) => {
+@@ -187,7 +216,7 @@
+ 		settingsNs: ctx.fiber.entry?.options.id ?? "llm-deepseek-account",
+ 		settingsPath: []
+ 	};
+-	const directory = ctx.llm.registerConfigurableProviders([entry]);
++	const directory = initStage < 3 ? ctx.llm.registerConfigurableProviders([entry]) : (initLog("skip-directory"), { replace: () => {} });
+ 	let reportedError;
+ 	/** Publish override diagnostics on the provider directory. */
+ 	const discovered = (view) => {
+@@ -202,7 +231,7 @@
+ 		}
+ 		return connection;
+ 	};
+-	registerDeepSeekProvider(ctx, PROVIDER, {
++	if (initStage < 5) registerDeepSeekProvider(ctx, PROVIDER, {
+ 		providerName: "DeepSeek Account",
+ 		options: () => connectionOf(catalog.current()),
+ 		connect: async (signal) => {
+@@ -228,7 +257,10 @@
+ 			return offered.map((model) => catalogModelInfo(provider, model, badges.get(model.id)));
+ 		}
+ 	});
+-	installAccountTaskCancellation(ctx, PROVIDER);
++	else initLog("skip-provider-registration");
++	if (initStage < 1) installAccountTaskCancellation(ctx, PROVIDER);
++	else initLog("skip-task-cancellation");
++	initLog("apply-done");
+ }
+ //#endregion
+ export { Config, apply, inject, name };

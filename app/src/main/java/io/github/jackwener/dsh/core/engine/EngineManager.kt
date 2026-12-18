@@ -195,7 +195,7 @@ class EngineManager @Inject constructor(
         val enabled = st.providers.filter { it.enabled }
         val keys = enabled.filter { it.hasKey }.mapNotNull { p -> secrets.read(p.secretName)?.let { p.keyEnv to it } }
         val headers = enabled.flatMap { p -> p.headers.filter { it.secret }.mapNotNull { h -> secrets.read(p.headerSecretName(h.name))?.let { p.headerEnv(h.name) to it } } }
-        return (keys + headers).toMap() + mapOf("DSH_CATALOG_STAGE" to EngineDiagFlags.catalogStage(context).toString()) + io.github.jackwener.dsh.core.extensions.ExtensionsEngineInputs.env(st.pluginRegistry, st.pluginRegistryCustom, st.mcpServers, secrets::read)
+        return (keys + headers).toMap() + mapOf("DSH_CATALOG_STAGE" to EngineDiagFlags.catalogStage(context).toString(), "DSH_ACCOUNT_INIT_STAGE" to EngineDiagFlags.accountInitStage(context).toString()) + io.github.jackwener.dsh.core.extensions.ExtensionsEngineInputs.env(st.pluginRegistry, st.pluginRegistryCustom, st.mcpServers, secrets::read)
     }
 
     /** What a running process has baked in at start: the patch layer and the provider keys (hashed, never stored). */
@@ -574,9 +574,14 @@ class EngineManager @Inject constructor(
      */
     suspend fun autoRestore(force: Boolean = false, onProgress: (String) -> Unit = {}): String {
         val diag = EngineDiagFlags
-        if (!force && diag.restoreDone(context) &&
-            (diag.catalogValidatedStage(context) == diag.catalogStage(context) || !account.get().signedIn))
+        // Self-heal (2026-12-18): once a minimal usable state is settled,
+        // never re-run trials on launch. The v3 guard re-ran whenever signed
+        // in with no validated catalog stage, crash-looping into the restart
+        // breaker (9 crashes, paused). Only Settings force re-runs.
+        if (!force && diag.restoreDone(context)) {
+            if (restarts.open) { restarts.recordHealthy(); runCatching { restartActiveKernel() } }
             return diag.restoreSummary(context) ?: ""
+        }
         val slots = withContext(Dispatchers.IO) { KernelManager.listSlots(context) }
         val target = slots.filter { it.installed || it.bundled }
             .maxWithOrNull { a, b -> KernelManager.compareVersions(KernelManager.displayVersion(a.version), KernelManager.displayVersion(b.version)) }
@@ -608,7 +613,7 @@ class EngineManager @Inject constructor(
                 { diag.setDisableAndroidAccount(context, false) }, { diag.setDisableAndroidAccount(context, true) }),
             Restore("恢复账号模型路由 deepseek-account（目录四阶段自动验证）", "走 deepseek-official；无 API key 时 1214 徽标拉不到、账号模型不可用",
                 { diag.setDisableLlmAccountRoute(context, false) }, { diag.setDisableLlmAccountRoute(context, true) }),
-            Restore("恢复安全模式暂停的插件", "第三方插件保持暂停（扩展页可逐个启用）",
+            Restore("恢复安全模式暂停的插件", "第三方插件保持暂停（扩展页可逐个启用；与账号路由组合触发或插件本身，逐个启用可区分）",
                 { io.github.jackwener.dsh.core.extensions.SafeModeRequest.requestClear() },
                 { io.github.jackwener.dsh.core.extensions.SafeModeRequest.request() }),
             Restore("恢复 WorkBuddy provider", "WorkBuddy 模型不可用",
@@ -620,17 +625,62 @@ class EngineManager @Inject constructor(
                 if (culprits.isEmpty()) "" else "\n已确认凶手：" + culprits.joinToString("；"))
             r.apply()
             if (r.label.contains("deepseek-account")) {
-                // Four-stage catalog validation (GPT+Claude): 4 full decoupling
-                // -> 3 pure-JS snapshot -> 2 request/no-publish -> 1 route on,
-                // no catalog request. Each stage must survive a forced catalog
-                // probe, not just reach Ready; first survivor is kept + shown.
+                // Init-stage bisection (patch 25): catalog stage 1 still
+                // crashed, so isolate registration sub-steps with the catalog
+                // request off (stage 1), init 0 -> 5 cumulative skips. First
+                // survivor kept; then catalog stage 4 probe for the badge.
+                // Plugins stay safe-mode paused during this trial, so a crash
+                // here is the route alone, not a plugin combination; the
+                // plugin restore below is tried separately afterwards.
                 var keptStage: Int? = null
                 var lastDetail = ""
-                for (stage in listOf(4, 3, 2, 1)) {
-                    diag.setCatalogStage(context, stage)
-                    onProgress("目录四阶段自动验证：试阶段 $stage/4（内核 $ver）…" +
+                diag.setCatalogStage(context, 1)
+                for (stage in 0..5) {
+                    diag.setAccountInitStage(context, stage)
+                    onProgress("账号路由初始化逐段定位：试初始化阶段 $stage/5（内核 $ver）…" +
                         if (culprits.isEmpty()) "" else "\n已确认凶手：" + culprits.joinToString("；"))
                     val t = tryKernel(target.id, backup = false)
+                    if (!t.ok) { lastDetail = "初始化阶段 $stage ${if (t.crashed) "仍崩" else "初始化失败"}：${t.detail}"; continue }
+                    val probe = probeCatalog(1)
+                    if (!probe.ok) {
+                        lastDetail = "初始化阶段 $stage 探针${if (probe.crashed) "仍崩" else "失败"}：${probe.detail}"
+                        mutex.withLock { shutdownLocked() }; continue
+                    }
+                    keptStage = stage
+                    diag.setAccountInitValidatedStage(context, stage)
+                    val cost = when (stage) {
+                        0 -> "全开"
+                        1 -> "跳过任务取消监听"
+                        2 -> "跳过任务取消+auth连接"
+                        3 -> "跳过任务取消+auth连接+目录注册"
+                        4 -> "跳过任务取消+auth连接+目录注册，目录缓存延迟创建"
+                        else -> "路由未注册，走 deepseek-official"
+                    }
+                    kept += "账号模型路由 deepseek-account 停在初始化阶段 $stage（$cost）"
+                    break
+                }
+                if (keptStage == null) {
+                    r.revert(); diag.setAccountInitStage(context, 0); diag.setAccountInitValidatedStage(context, -1)
+                    culprits += "${r.label}（初始化六阶段全失败，$lastDetail，代价：${r.cost}）"
+                } else if (keptStage < 5) {
+                    // Route alive: try full catalog decoupling for the badge.
+                    diag.setCatalogStage(context, 4)
+                    val t = tryKernel(target.id, backup = false)
+                    val probe = if (t.ok) probeCatalog(4) else null
+                    if (probe?.ok == true) {
+                        if (probe.exercised) diag.setCatalogValidatedStage(context, 4)
+                        kept += "目录阶段 4 已恢复" + (probe.badge?.let { "，1214 徽标链已到（快照 $it）" } ?: "（徽标未到：${probe.detail}）")
+                    } else {
+                        diag.setCatalogStage(context, 1)
+                        kept += "目录保持阶段 1（禁目录请求，1214 徽标拉不到）"
+                        mutex.withLock { shutdownLocked() }
+                    }
+                } else {
+                    diag.setCatalogStage(context, 4)
+                }
+                continue
+            }
+            val t = tryKernel(target.id, backup = false)
                     if (!t.ok) { lastDetail = "阶段 $stage ${if (t.crashed) "仍崩" else "初始化失败"}：${t.detail}"; continue }
                     val probe = probeCatalog(stage)
                     if (probe.ok) {
@@ -653,8 +703,17 @@ class EngineManager @Inject constructor(
             if (t.ok) kept += r.label
             else { r.revert(); culprits += "${r.label}（${if (t.crashed) "仍崩" else "初始化失败"}，代价：${r.cost}）" }
         }
-        // Final start in the minimal state (last trial may have left it stopped).
+        // Final start in the minimal state (last trial may have left it
+        // stopped); trial crashes must not leave the breaker open.
+        restarts.recordHealthy()
         if (_state.value != EngineState.Ready) runCatching { restartActiveKernel() }
+        if (_state.value != EngineState.Ready) {
+            // Last resort self-heal: route off + plugins paused + official.
+            diag.setDisableLlmAccountRoute(context, true)
+            io.github.jackwener.dsh.core.extensions.SafeModeRequest.request()
+            restarts.recordHealthy()
+            runCatching { restartActiveKernel() }
+        }
         val msg = if (culprits.isEmpty())
             "正式版已恢复全部：$ver 正常启动，1214 徽标链、账号路由（目录阶段 ${diag.catalogStage(context)}）、插件、WorkBuddy 都恢复"
         else

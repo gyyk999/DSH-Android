@@ -259,6 +259,7 @@ class SettingsViewModel @Inject constructor(
     fun diagOfficeOff() = io.github.jackwener.dsh.core.engine.EngineDiagFlags.disableOffice(context)
     /** Kept catalog stage after four-stage auto-validation (4 full decoupling … 1 no catalog request). */
     fun catalogStage() = io.github.jackwener.dsh.core.engine.EngineDiagFlags.catalogStage(context)
+    fun accountInitStage() = io.github.jackwener.dsh.core.engine.EngineDiagFlags.accountInitStage(context)
     fun setDiagOffice(on: Boolean) { io.github.jackwener.dsh.core.engine.EngineDiagFlags.setDisableOffice(context, on); restartEngine() }
 
     /** Auto-diagnosis progress/result line; null = idle, never run. */
