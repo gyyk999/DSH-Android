@@ -60,7 +60,7 @@ android {
     testOptions {
         unitTests.isIncludeAndroidResources = true
         // Robolectric reaches into java.io.FileDescriptor on JDK 17+.
-        unitTests.all { it.jvmArgs("--add-exports=java.base/jdk.internal.access=ALL-UNNAMED", "--add-opens=java.base/java.io=ALL-UNNAMED") }
+        unitTests.all { it.testLogging { exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL; showStandardStreams = true }; it.jvmArgs("--add-exports=java.base/jdk.internal.access=ALL-UNNAMED", "--add-opens=java.base/java.io=ALL-UNNAMED") }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
