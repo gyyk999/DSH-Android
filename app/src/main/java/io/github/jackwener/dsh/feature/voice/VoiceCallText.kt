@@ -181,7 +181,29 @@ object VoiceCallText {
      * never summarised away. Whatever is skipped stays resumable via
      * [SpokenPlan.remaining] ("继续" reads the next batch).
      */
-    fun spokenPlan(md: String): SpokenPlan {
+    fun spokenPlan(md: String, detailScale: Float = 1f): SpokenPlan {
+        // Dual channel: model writes a short oral lead paragraph, blank line,
+        // then the full screen version. Speak the oral lead (it was written
+        // for the ear), keep the rest resumable. Risky lines in the body are
+        // never left unspoken.
+        val paras = md.trim().split(Regex("\n\s*\n"), limit = 2)
+        if (paras.size == 2) {
+            val oralClean = cleanForSpeech(paras[0])
+            val oralCap = (170 * detailScale).toInt().coerceIn(70, 260)
+            if (oralClean.length in 4..oralCap && !paras[0].contains("```") && META_LEADS.none { oralClean.startsWith(it) }) {
+                val oralParts = sentences(oralClean).map { colloquial(it) }
+                    .filter { it.any { c -> c.isLetterOrDigit() } }
+                val bodyParts = sentences(cleanForSpeech(paras[1])).map { colloquial(it) }
+                    .filter { it.any { c -> c.isLetterOrDigit() } }
+                if (oralParts.isNotEmpty() && bodyParts.isNotEmpty()) {
+                    val riskLine = bodyParts.firstOrNull { part -> RISK_WORDS.any { part.contains(it) } }
+                    val spokenParts = oralParts + listOfNotNull(riskLine?.takeIf { it !in oralParts })
+                    var spoken = spokenParts.joinToString("")
+                    if (!spoken.endsWith("。") && !spoken.endsWith("！") && !spoken.endsWith("？")) spoken += "。"
+                    return SpokenPlan(numbersForSpeech(spoken), bodyParts.filter { it !in spokenParts })
+                }
+            }
+        }
         // Lists: total + first three items, each item trimmed to its point.
         val items = md.lines().mapNotNull { line ->
             Regex("^\\s*(?:[-*+]|\\d+[.、)])\\s+(.+)$").find(line)?.groupValues?.get(1)
@@ -193,7 +215,7 @@ object VoiceCallText {
         // commas, which silently ate every breath pause in the reply.
         clean = clean.replace(Regex("[\\uD83C-\\uDBFF][\\uDC00-\\uDFFF]|[\\u2600-\\u27BF\\uFE0F]"), "")
             .replace("→", "到").replace("~", "到")
-            .replace(Regex("[（(][^）)]{13,}[）)]"), "")
+            .replace(Regex("[（(][^）)]*[）)]"), "")
             .replace(Regex("\\s+"), " ").trim()
         val parts = sentences(clean)
             .filterNot { part -> META_LEADS.any { part.startsWith(it) } }
@@ -218,8 +240,8 @@ object VoiceCallText {
         val budget = when {
             risky -> 240
             clean.length <= 110 -> Int.MAX_VALUE
-            clean.length <= 260 -> 170
-            else -> 150
+            clean.length <= 260 -> (170 * detailScale).toInt().coerceIn(80, 260)
+            else -> (150 * detailScale).toInt().coerceIn(70, 240)
         }
         val kept = mutableListOf<String>()
         var used = 0
@@ -242,6 +264,10 @@ object VoiceCallText {
     }
 
     fun spokenReply(md: String): String = spokenPlan(md).spoken
+
+    /** Adaptive detail: barge-in shortens, 继续 lengthens, bounded. */
+    fun adaptDetail(scale: Float, signal: Int): Float =
+        (scale + signal * 0.15f).coerceIn(0.55f, 1.5f)
 
     /** Next resumable batch for "继续" (or everything for "念全文"). */
     fun continuationBatch(remaining: List<String>, full: Boolean): SpokenPlan {
@@ -497,7 +523,7 @@ object VoiceCallText {
         val out = mutableListOf<String>()
         for (chunk in raw) {
             val prev = out.lastOrNull()
-            if (prev != null && chunk.length < 6 && prev.length + chunk.length <= CHUNK_MAX + 8 &&
+            if (prev != null && chunk.length < 10 && prev.length + chunk.length <= CHUNK_MAX + 8 &&
                 !prev.endsWith("。") && !prev.endsWith("？") && !prev.endsWith("！")) {
                 out[out.lastIndex] = prev + chunk
             } else {
@@ -505,7 +531,7 @@ object VoiceCallText {
             }
         }
         // A tiny opener merges forward rather than being read alone.
-        if (out.size > 1 && out[0].length < 6 && out[0].length + out[1].length <= CHUNK_MAX + 8) {
+        if (out.size > 1 && out[0].length < 10 && out[0].length + out[1].length <= CHUNK_MAX + 8) {
             out[1] = out[0] + out[1]
             out.removeAt(0)
         }
@@ -513,27 +539,22 @@ object VoiceCallText {
     }
 
     /** One breath: long enough to sound like speech, short enough to stream. */
-    const val CHUNK_MAX = 22
+    const val CHUNK_MAX = 34
 
-    /** Near-natural rate/pitch, pauses graded by punctuation and sentence end. */
+    /** Flat rate/pitch: changing them per queued chunk made the voice
+     * hoarse/static-y. Naturalness comes from graded pauses only. */
     fun prosodyFor(chunk: String): SpeechProsody {
         val trimmed = chunk.trim()
         val pause = when {
-            trimmed.endsWith("？") || trimmed.endsWith("?") -> 280L
-            trimmed.endsWith("！") || trimmed.endsWith("!") -> 240L
-            trimmed.endsWith("。") -> 220L
-            trimmed.endsWith("；") || trimmed.endsWith(";") -> 160L
-            trimmed.endsWith("，") || trimmed.endsWith(",") -> 110L
-            trimmed.endsWith("、") -> 80L
-            else -> 130L
+            trimmed.endsWith("？") || trimmed.endsWith("?") -> 360L
+            trimmed.endsWith("！") || trimmed.endsWith("!") -> 300L
+            trimmed.endsWith("。") -> 300L
+            trimmed.endsWith("；") || trimmed.endsWith(";") -> 220L
+            trimmed.endsWith("，") || trimmed.endsWith(",") -> 160L
+            trimmed.endsWith("、") -> 100L
+            else -> 180L
         }
-        return when {
-            trimmed.endsWith("？") || trimmed.endsWith("?") -> SpeechProsody(0.97f, 1.03f, pause)
-            trimmed.endsWith("！") || trimmed.endsWith("!") -> SpeechProsody(0.98f, 1.01f, pause)
-            trimmed.length <= 8 -> SpeechProsody(0.99f, 1.0f, pause)
-            trimmed.length >= 26 -> SpeechProsody(0.94f, 1.0f, pause)
-            else -> SpeechProsody(0.96f, 1.0f, pause)
-        }
+        return SpeechProsody(0.98f, 1.0f, pause)
     }
 
     /**

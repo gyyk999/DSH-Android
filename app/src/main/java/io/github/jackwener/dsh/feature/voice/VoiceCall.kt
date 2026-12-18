@@ -119,7 +119,7 @@ private class Speaker(context: Context, private val scope: CoroutineScope) {
             }
             runCatching {
                 tts.setAudioAttributes(AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
             }
             ready = true
@@ -149,8 +149,8 @@ private class Speaker(context: Context, private val scope: CoroutineScope) {
     }
 
     /** Speak one assistant reply in layered spoken form; returns what was skipped (resumable). */
-    fun speakReply(text: String): List<String> {
-        val plan = VoiceCallText.spokenPlan(text)
+    fun speakReply(text: String, detailScale: Float = 1f): List<String> {
+        val plan = VoiceCallText.spokenPlan(text, detailScale)
         if (plan.spoken.isBlank()) return emptyList()
         speakChunks(VoiceCallText.speechChunks(plan.spoken))
         return plan.remaining
@@ -186,14 +186,15 @@ private class Speaker(context: Context, private val scope: CoroutineScope) {
     }
 
     private fun enqueue(chunks: List<String>) {
+        // Rate/pitch set once for the whole reply: per-chunk changes on a
+        // queued engine are a static/hoarse source.
+        tts.setSpeechRate(0.98f); tts.setPitch(1.0f)
         chunks.forEachIndexed { index, chunk ->
             val prosody = VoiceCallText.prosodyFor(chunk)
-            tts.setSpeechRate(prosody.rate)
-            tts.setPitch(prosody.pitch)
             val id = "vc${seq++}"
             queued[id] = chunk
             val params = android.os.Bundle().apply {
-                putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 0.92f)
+                putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 0.78f)
             }
             if (tts.speak(chunk, TextToSpeech.QUEUE_ADD, params, id) == TextToSpeech.ERROR) {
                 queued.remove(id)
@@ -268,6 +269,17 @@ class VoiceCallController private constructor(private val appContext: Context) {
     private var callStartedAt = 0L
     private var lastLoudAt = 0L
     private var focusRequest: AudioFocusRequest? = null
+    /** Adaptive spoken detail (barge-in shortens, 继续 lengthens), persisted. */
+    private var detailScale: Float = appContext.getSharedPreferences("voice_call", Context.MODE_PRIVATE)
+        .getFloat("detail_scale", 1f)
+    private fun adapt(signal: Int) {
+        detailScale = VoiceCallText.adaptDetail(detailScale, signal)
+        appContext.getSharedPreferences("voice_call", Context.MODE_PRIVATE)
+            .edit().putFloat("detail_scale", detailScale).apply()
+    }
+    /** Live snapshot of the call's own session, independent of screen navigation. */
+    var callLive by mutableStateOf<SessionLive?>(null)
+        private set
 
     fun micGranted() = ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) ==
         PackageManager.PERMISSION_GRANTED
@@ -319,8 +331,9 @@ class VoiceCallController private constructor(private val appContext: Context) {
                         // Any real speech over the reply stops the reply NOW, not at
                         // the endpoint: asking the next question must not compete
                         // with the previous answer still being read.
-                        else if (speaking && VoiceCallText.isBargeInPartial(t, speaker?.queuedTexts.orEmpty()))
-                            speaker?.stop()
+                        else if (speaking && VoiceCallText.isBargeInPartial(t, speaker?.queuedTexts.orEmpty())) {
+                            adapt(-1); speaker?.stop()
+                        }
                     } },
                     onUtterance = { t -> scope.launch { onUtterance(t) } })
             }.onFailure { e ->
@@ -350,7 +363,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
         CallIslandGate.sessionId = null
         VoiceCallService.stop(appContext)
         if (endedSession != null) vm?.refreshLiveIsland(endedSession)
-        vm = null; sessionId = null
+        vm = null; sessionId = null; callLive = null
     }
 
     /**
@@ -364,7 +377,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
             var frame = 0
             var posted = ""
             while (active) {
-                val live = vm.live.value
+                val live = callLive ?: vm.live.value
                 val now = System.currentTimeMillis()
                 val userSpeaking = VoiceCallText.isUserSpeaking(
                     partial, VoiceCallText.isEchoOfAny(partial, speaker?.queuedTexts.orEmpty()),
@@ -393,12 +406,15 @@ class VoiceCallController private constructor(private val appContext: Context) {
         }
     }
 
-    /** Speak replies as they land; announce approvals; end if the user switches conversation. */
+    /** Speak replies as they land; announce approvals. Bound to the call's
+     * own session: navigating home / switching conversation / returning
+     * from another app must NOT hang up (the old live.sessionId check did). */
     private fun observeLive(vm: ConversationController) {
+        val callSession = sessionId ?: return
         jobs += scope.launch {
-            vm.live.collect { live ->
+            vm.liveFor(callSession).collect { live ->
                 if (!active) return@collect
-                if (live.sessionId != sessionId) { end(); return@collect }
+                callLive = live
                 for (e in live.events) {
                     if (e.seq <= baselineSeq) continue
                     baselineSeq = maxOf(baselineSeq, e.seq)
@@ -409,7 +425,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
                         "user/message" -> { speaker?.stop(); spokenRemaining = emptyList() }
                         "assistant/message" -> {
                             val text = textOf(e.data.o("message")?.get("content"))
-                            if (text.isNotBlank()) { lastReply = text; spokenRemaining = speaker?.speakReply(text).orEmpty() }
+                            if (text.isNotBlank()) { lastReply = text; spokenRemaining = speaker?.speakReply(text, detailScale).orEmpty() }
                         }
                         "app/error" -> speaker?.announce("出错了，请看屏幕。")
                     }
@@ -434,7 +450,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
         lastUtterance = text; lastUtteranceAt = now
         if (VoiceCallText.isNoiseUtterance(text)) return // filler / hallucination, not a command
         val vm = vm ?: return
-        val live = vm.live.value
+        val live = callLive ?: vm.live.value
         // 停/等一下: stop speech, the run and any queued action, whatever the state.
         if (VoiceCallText.isStopCommand(text)) {
             lastHeard = text
@@ -460,6 +476,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
         // "继续/展开/念全文" resumes the skipped part of the last reply
         // instead of becoming a new model turn.
         if (spokenRemaining.isNotEmpty() && VoiceCallText.isContinueCommand(text) && !live.running) {
+            adapt(1)
             lastHeard = text; note = null
             val batch = VoiceCallText.continuationBatch(spokenRemaining, VoiceCallText.wantsFullRead(text))
             spokenRemaining = batch.remaining
@@ -472,14 +489,14 @@ class VoiceCallController private constructor(private val appContext: Context) {
         // Oral generation: the model writes for the ear in voice turns --
         // result first, short spoken sentences, structure before detail --
         // instead of a written essay the TTS then has to chop up.
-        vm.send(text + VOICE_STYLE_SUFFIX, now = live.running)
+        vm.sendTo(sessionId ?: vm.id, text + VOICE_STYLE_SUFFIX, now = live.running)
     }
 
     private fun requestFocus() {
         val am = appContext.getSystemService(AudioManager::class.java) ?: return
         val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
             .setAudioAttributes(AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                .setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
             .setOnAudioFocusChangeListener { change ->
                 scope.launch {
@@ -503,8 +520,9 @@ class VoiceCallController private constructor(private val appContext: Context) {
 
     companion object {
         private const val VOICE_STYLE_SUFFIX =
-            "\n（语音通话中：请用口语短句回复，先说结果再说别的；长内容先报结构、细节留在屏幕上；" +
-            "数字写成口语读法，如七点零级、二零二六年十二月十九日；不用书面套话和列表符号。）"
+            "\n（语音通话中，双通道回复：第一段是口头版，只写要念出来的话，一到三句口语短句，" +
+            "先说结果；空一行后第二段起是屏幕完整版，细节都放那里。简单操作口头版一句就行，如“续上了。”；" +
+            "查人查事口头版念结论要点。数字写口语读法，如七点零级、二零二六年十二月十九日；不用书面套话。）"
         /** Island refresh cadence: wave frames while speaking, near-free signature checks otherwise. */
         private const val ISLAND_TICK_MS = 280L
         @Volatile private var instance: VoiceCallController? = null

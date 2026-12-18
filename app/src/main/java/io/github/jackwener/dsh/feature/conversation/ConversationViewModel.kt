@@ -131,6 +131,15 @@ open class ConversationController(
         store.send(sessionId.value, text, images, now = now)
     }
 
+    /** Live state of a specific session (voice call stays bound to its own
+     * session even when the screen navigates elsewhere / back home). */
+    suspend fun liveFor(id: String): kotlinx.coroutines.flow.StateFlow<SessionLive> = store.state(id)
+
+    /** Send into a specific session, not whatever is on screen now. */
+    fun sendTo(id: String, text: String, now: Boolean = false) = viewModelScope.launch {
+        store.send(id, text, emptyList(), now = now)
+    }
+
     /** The composer took [SessionLive.restoredDraft] (queued messages handed back after a stop or failure). */
     fun consumeRestoredDraft() = store.consumeRestoredDraft(sessionId.value)
 

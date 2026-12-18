@@ -125,6 +125,12 @@ private fun ConversationPane(vm: HomeViewModel, onMenu: () -> Unit, onSettings: 
     val startCall: () -> Unit = {
         if (call.micGranted()) call.start(vm) else micPermission.launch(android.Manifest.permission.RECORD_AUDIO)
     }
+    // Voice call in progress: returning to the app lands back on the call's
+    // session (not the empty home), and the call overlay stays up.
+    LaunchedEffect(call.active, call.sessionId, live.sessionId) {
+        val cs = call.sessionId
+        if (call.active && cs != null && vm.id != cs) vm.open(cs)
+    }
     LaunchedEffect(prefill, live.sessionId) {
         if (live.sessionId == vm.id) prefill?.let { composer.text = it; vm.prefill.value = null }
     }

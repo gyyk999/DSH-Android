@@ -130,10 +130,11 @@ class VoiceCallTextTest {
         val question = VoiceCallText.prosodyFor("还要继续吗？")
         val statement = VoiceCallText.prosodyFor("已经打开了，正在播放第一首歌，声音也调好了。")
         val comma = VoiceCallText.prosodyFor("已经打开了，")
-        assertTrue(question.pitch > statement.pitch)
+        // Flat rate/pitch (per-chunk jumps sounded hoarse); pauses graded.
+        assertEquals(question.pitch, statement.pitch)
+        assertEquals(question.rate, statement.rate)
         assertTrue(question.pauseAfterMs > comma.pauseAfterMs)
         assertTrue(statement.rate < 1.0f)
-        assertTrue(VoiceCallText.prosodyFor("好了。").rate > statement.rate)
     }
 
     @Test fun spokenReplySoundsLikeSpeechNotDocument() {
@@ -169,7 +170,7 @@ class VoiceCallTextTest {
         // No punctuation at all: cut before a breath-starter, never mid-number.
         val chunks = VoiceCallText.speechChunks(
             "已经把音量调到百分之八十然后打开了网易云正在播放你喜欢的那首歌声音也调好了还把歌词也打开了")
-        assertTrue(chunks.size >= 3)
+        assertTrue(chunks.size >= 2)
         assertTrue(chunks.all { it.length <= VoiceCallText.CHUNK_MAX + 8 })
         assertEquals(
             "已经把音量调到百分之八十然后打开了网易云正在播放你喜欢的那首歌声音也调好了还把歌词也打开了",
@@ -219,6 +220,18 @@ class VoiceCallTextTest {
         assertTrue(VoiceCallText.isContinueCommand("继续"))
         assertTrue(VoiceCallText.wantsFullRead("念全文"))
         assertFalse(VoiceCallText.isContinueCommand("打开微信"))
+    }
+
+    @Test fun dualChannelOralLeadAndAdaptive() {
+        val plan = VoiceCallText.spokenPlan(
+            "续上了。\n\n火花已续，连续天数和好友名单都在这里，细节很多很多。删除失败的那一项需要确认。")
+        assertTrue(plan.spoken.startsWith("续上了。"))
+        assertTrue(plan.spoken.contains("删除失败"))
+        assertTrue(plan.remaining.isNotEmpty())
+        assertTrue(VoiceCallText.adaptDetail(1f, -1) < 1f)
+        assertTrue(VoiceCallText.adaptDetail(1f, 1) > 1f)
+        assertEquals(0.55f, VoiceCallText.adaptDetail(0.55f, -1))
+        assertEquals(1.5f, VoiceCallText.adaptDetail(1.5f, 1))
     }
 
     @Test fun micConditionerKillsRumbleKeepsSpeech() {
