@@ -68,8 +68,8 @@ object EngineDiagFlags {
     fun disableLlmAccountRoute(c: Context) = prefs(c).getBoolean("disable_llm_account_route", prefs(c).getBoolean("disable_account_route", false))
     fun setDisableLlmAccountRoute(c: Context, on: Boolean) = prefs(c).edit().putBoolean("disable_llm_account_route", on).commit()
     /** Auto-restore (round 4) finished once; formal default needs no diagnosis tap. */
-    fun restoreDone(c: Context) = prefs(c).getBoolean("auto_restore_v1_done", false)
-    fun setRestoreDone(c: Context, on: Boolean) = prefs(c).edit().putBoolean("auto_restore_v1_done", on).commit()
+    fun restoreDone(c: Context) = prefs(c).getBoolean("auto_restore_v2_done", false)
+    fun setRestoreDone(c: Context, on: Boolean) = prefs(c).edit().putBoolean("auto_restore_v2_done", on).commit()
     /** Human summary of what auto-restore kept disabled (the culprit), for Settings. */
     fun restoreSummary(c: Context) = prefs(c).getString("auto_restore_summary", null)
     fun setRestoreSummary(c: Context, v: String?) = prefs(c).edit().putString("auto_restore_summary", v).commit()

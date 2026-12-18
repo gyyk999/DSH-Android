@@ -1,0 +1,17 @@
+DSH-Android patch 23: dsh-llm-deepseek listing badge grapheme count without
+eager Intl.Segmenter (0.3 new; absent in 0.2). The account route's first
+/models listing after boot is the on-device signal-11 trigger; keep the
+native ICU segmenter off the boot/listing path and count code points
+instead (badge cap is 12, code points are a safe approximation).
+
+--- a/@deepseek-ai/dsh-llm-deepseek/lib/index.js
++++ b/@deepseek-ai/dsh-llm-deepseek/lib/index.js
+@@ -2448,7 +2448,7 @@
+ const LANGUAGE_ID = /^[a-z]{2,8}(?:-[a-z0-9]{1,8})*$/u;
+ const UNREADABLE_BADGE_CHARACTER = /[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/u;
+ const VISIBLE_BADGE_CHARACTER = /[^\p{White_Space}\p{Default_Ignorable_Code_Point}]/u;
+-const GRAPHEMES = new Intl.Segmenter(void 0, { granularity: "grapheme" });
++const GRAPHEMES = { segment: (text) => Array.from(text) };
+ /** Code of a listing deadline's timeout reason; {@link requestModelListing} reports it as `TIMEOUT`. */
+ const LISTING_TIMEOUT = "MODEL_LISTING_TIMEOUT";
+ /**

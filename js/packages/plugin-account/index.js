@@ -139,7 +139,24 @@ export function apply(ctx, config = {}) {
   // the /models listing carries the snapshot badge (e.g. "1214") and
   // description the desktop selector shows. The phone UI hardcoded the two
   // model names and never read this catalog, so a new snapshot never showed.
+  // Account-route catalog guard (2026-12-18): on the 0.3 engine the account
+  // route's first /models fetch right after boot is the signal-11 trigger on
+  // device (official route without an API key never fetches, so this is the
+  // first TLS exchange). Delay the first account listing, single-flight
+  // concurrent calls, cache success, and back off failures exponentially so
+  // a failing listing is not retried every menu open (the repeated
+  // "deepseek catalog deepseek-account failed" warns before the crash).
+  const bootAt = Date.now()
+  let catalogInflight = null
+  let catalogCache = null
+  let catalogFailures = 0
+  let catalogRetryAt = 0
   async function deepseekModels() {
+    if (catalogInflight) return catalogInflight
+    catalogInflight = deepseekModelsOnce().finally(() => { catalogInflight = null })
+    return catalogInflight
+  }
+  async function deepseekModelsOnce() {
     const llm = ctx.get('llm')
     if (!llm?.listModels) return { models: [], routes: [{ route: 'llm', count: 0, error: 'llm service unavailable' }] }
     // The badge shape varies by route/build: {text:{zh,en},tone}, {label},
@@ -164,8 +181,20 @@ export function apply(ctx, config = {}) {
     // silently showing nothing.
     const routes = []
     for (const route of ['deepseek-account', 'deepseek-official']) {
+      if (route === 'deepseek-account') {
+        const waitMs = Math.max(bootAt + 20_000 - Date.now(), catalogRetryAt - Date.now())
+        if (waitMs > 0) {
+          routes.push({ route, count: 0, error: `账号目录延迟拉取（${Math.ceil(waitMs / 1000)}s 后重试，避免启动期崩溃）` })
+          if (catalogCache) for (const m of catalogCache) if (!byId.has(m.id)) byId.set(m.id, m)
+          continue
+        }
+      }
       let listed
       try { listed = await llm.listModels(route) } catch (error) {
+        if (route === 'deepseek-account') {
+          catalogFailures += 1
+          catalogRetryAt = Date.now() + Math.min(300_000, 15_000 * 2 ** (catalogFailures - 1))
+        }
         log('warn', `deepseek catalog ${route} failed: ${error?.code ?? error?.message ?? error}`)
         routes.push({ route, count: 0, error: String(error?.code ?? error?.message ?? error).slice(0, 200) })
         continue
@@ -188,7 +217,9 @@ export function apply(ctx, config = {}) {
         })
       }
     }
-    return { models: [...byId.values()], routes }
+    const models = [...byId.values()]
+    if (models.length > 0) { catalogCache = models; catalogFailures = 0; catalogRetryAt = 0 }
+    return { models, routes }
   }
   async function workbuddyOAuth(action, params) {
     const region = params?.region === 'global' ? 'global' : 'cn'
