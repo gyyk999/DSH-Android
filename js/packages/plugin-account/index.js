@@ -146,17 +146,38 @@ export function apply(ctx, config = {}) {
   // concurrent calls, cache success, and back off failures exponentially so
   // a failing listing is not retried every menu open (the repeated
   // "deepseek catalog deepseek-account failed" warns before the crash).
+  // Decoupled catalog (GPT review 2026-12-18): route registration never waits
+  // on the listing; callers get the immutable snapshot at once and a
+  // single-flight background refresh atomically replaces it (new frozen
+  // objects, generation-guarded so a stale load cannot overwrite a newer
+  // one; failures keep the old snapshot; 401/403 do not retry).
+  // catalogStage experiment: 1 = route on, no account catalog request;
+  // 2 = request but do not publish into the snapshot; 3 = new logic;
+  // 4 = original logic (known crash, never default).
+  const catalogStage = [1, 2, 3, 4].includes(config.catalogStage) ? config.catalogStage : ([1,2,3,4].includes(Number(process.env.DSH_CATALOG_STAGE)) ? Number(process.env.DSH_CATALOG_STAGE) : 3)
   const bootAt = Date.now()
   let catalogInflight = null
-  let catalogCache = null
+  let catalogSnapshot = Object.freeze([])
+  let catalogRoutes = Object.freeze([])
+  let catalogGeneration = 0
   let catalogFailures = 0
   let catalogRetryAt = 0
+  let catalogLoadedAt = 0
   async function deepseekModels() {
-    if (catalogInflight) return catalogInflight
-    catalogInflight = deepseekModelsOnce().finally(() => { catalogInflight = null })
-    return catalogInflight
+    if (catalogStage === 4) return deepseekModelsOnce()
+    const stale = Date.now() - catalogLoadedAt > 300_000
+    if ((catalogSnapshot.length === 0 || stale) && !catalogInflight) {
+      const generation = ++catalogGeneration
+      catalogInflight = deepseekModelsOnce(generation)
+        .catch(error => log('warn', `deepseek catalog refresh failed: ${error?.message ?? error}`))
+        .finally(() => { catalogInflight = null })
+    }
+    // First-ever load: wait for it (bounded by listing timeout upstream) so
+    // the badge can appear on first menu open; later calls never block.
+    if (catalogSnapshot.length === 0 && catalogInflight) await catalogInflight
+    return { models: catalogSnapshot, routes: catalogRoutes }
   }
-  async function deepseekModelsOnce() {
+  async function deepseekModelsOnce(generation = 0) {
     const llm = ctx.get('llm')
     if (!llm?.listModels) return { models: [], routes: [{ route: 'llm', count: 0, error: 'llm service unavailable' }] }
     // The badge shape varies by route/build: {text:{zh,en},tone}, {label},
@@ -181,11 +202,14 @@ export function apply(ctx, config = {}) {
     // silently showing nothing.
     const routes = []
     for (const route of ['deepseek-account', 'deepseek-official']) {
-      if (route === 'deepseek-account') {
+      if (route === 'deepseek-account' && catalogStage !== 4) {
+        if (catalogStage === 1) {
+          routes.push({ route, count: 0, error: '实验阶段1：账号路由开、目录请求关' })
+          continue
+        }
         const waitMs = Math.max(bootAt + 20_000 - Date.now(), catalogRetryAt - Date.now())
         if (waitMs > 0) {
           routes.push({ route, count: 0, error: `账号目录延迟拉取（${Math.ceil(waitMs / 1000)}s 后重试，避免启动期崩溃）` })
-          if (catalogCache) for (const m of catalogCache) if (!byId.has(m.id)) byId.set(m.id, m)
           continue
         }
       }
@@ -193,7 +217,9 @@ export function apply(ctx, config = {}) {
       try { listed = await llm.listModels(route) } catch (error) {
         if (route === 'deepseek-account') {
           catalogFailures += 1
-          catalogRetryAt = Date.now() + Math.min(300_000, 15_000 * 2 ** (catalogFailures - 1))
+          const status = error?.failure?.status ?? error?.status
+          const noRetry = status === 401 || status === 403 || /HTTP_(401|403)/.test(String(error?.code ?? ''))
+          catalogRetryAt = Date.now() + (noRetry ? 3_600_000 : Math.min(300_000, 15_000 * 2 ** (catalogFailures - 1)))
         }
         log('warn', `deepseek catalog ${route} failed: ${error?.code ?? error?.message ?? error}`)
         routes.push({ route, count: 0, error: String(error?.code ?? error?.message ?? error).slice(0, 200) })
@@ -204,6 +230,7 @@ export function apply(ctx, config = {}) {
         count: (listed ?? []).length,
         badges: (listed ?? []).map(m => badgeOf(m)?.label).filter(Boolean),
       })
+      if (route === 'deepseek-account' && catalogStage === 2) continue
       for (const m of listed ?? []) {
         if (!m?.id) continue
         const prev = byId.get(m.id)
@@ -217,9 +244,15 @@ export function apply(ctx, config = {}) {
         })
       }
     }
-    const models = [...byId.values()]
-    if (models.length > 0) { catalogCache = models; catalogFailures = 0; catalogRetryAt = 0 }
-    return { models, routes }
+    const models = [...byId.values()].map(m => Object.freeze({ ...m }))
+    if (catalogStage !== 4 && generation === catalogGeneration) {
+      if (models.length > 0) {
+        catalogSnapshot = Object.freeze(models)
+        catalogFailures = 0; catalogRetryAt = 0; catalogLoadedAt = Date.now()
+      }
+      catalogRoutes = Object.freeze(routes.map(r => Object.freeze({ ...r })))
+    }
+    return { models: catalogStage === 4 ? models : catalogSnapshot, routes }
   }
   async function workbuddyOAuth(action, params) {
     const region = params?.region === 'global' ? 'global' : 'cn'

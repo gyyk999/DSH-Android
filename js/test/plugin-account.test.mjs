@@ -105,7 +105,7 @@ test('deepseek/models returns the listing badge (snapshot) and description', asy
     },
   }
   const ctx = fakeCtx({ llm })
-  plugin.apply(ctx, {})
+  plugin.apply(ctx, { catalogStage: 4 })
   const out = await ctx.provided.get('sdkExtensions').resolve('deepseek/models')({})
   assert.deepEqual(out, { models: [
     { id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash', description: 'desc', badge: { label: '1214', tone: 'info' } },

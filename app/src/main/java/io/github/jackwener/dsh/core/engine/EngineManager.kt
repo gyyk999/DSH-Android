@@ -190,7 +190,7 @@ class EngineManager @Inject constructor(
         val enabled = st.providers.filter { it.enabled }
         val keys = enabled.filter { it.hasKey }.mapNotNull { p -> secrets.read(p.secretName)?.let { p.keyEnv to it } }
         val headers = enabled.flatMap { p -> p.headers.filter { it.secret }.mapNotNull { h -> secrets.read(p.headerSecretName(h.name))?.let { p.headerEnv(h.name) to it } } }
-        return (keys + headers).toMap() + io.github.jackwener.dsh.core.extensions.ExtensionsEngineInputs.env(st.pluginRegistry, st.pluginRegistryCustom, st.mcpServers, secrets::read)
+        return (keys + headers).toMap() + mapOf("DSH_CATALOG_STAGE" to EngineDiagFlags.catalogStage(context).toString()) + io.github.jackwener.dsh.core.extensions.ExtensionsEngineInputs.env(st.pluginRegistry, st.pluginRegistryCustom, st.mcpServers, secrets::read)
     }
 
     /** What a running process has baked in at start: the patch layer and the provider keys (hashed, never stored). */
@@ -534,7 +534,7 @@ class EngineManager @Inject constructor(
                 { diag.setModelsTimeoutMs(context, 0) }, { diag.setModelsTimeoutMs(context, 30_000) }),
             Restore("恢复 android-account（1214 徽标链/WorkBuddy 桥）", "徽标链与 WorkBuddy 桥不可用",
                 { diag.setDisableAndroidAccount(context, false) }, { diag.setDisableAndroidAccount(context, true) }),
-            Restore("恢复账号模型路由 deepseek-account", "走 deepseek-official；无 API key 时 1214 徽标拉不到、账号模型不可用",
+            Restore("恢复账号模型路由 deepseek-account（目录实验阶段 ${diag.catalogStage(context)}）", "走 deepseek-official；无 API key 时 1214 徽标拉不到、账号模型不可用",
                 { diag.setDisableLlmAccountRoute(context, false) }, { diag.setDisableLlmAccountRoute(context, true) }),
             Restore("恢复安全模式暂停的插件", "第三方插件保持暂停（扩展页可逐个启用）",
                 { io.github.jackwener.dsh.core.extensions.SafeModeRequest.requestClear() },
@@ -547,8 +547,21 @@ class EngineManager @Inject constructor(
             onProgress("正在自动恢复第 ${i + 1}/${restores.size} 项：${r.label}（内核 $ver）…" +
                 if (culprits.isEmpty()) "" else "\n已确认凶手：" + culprits.joinToString("；"))
             r.apply()
-            val t = tryKernel(target.id, backup = false)
-            if (t.ok) kept += r.label else { r.revert(); culprits += "${r.label}（${if (t.crashed) "仍崩" else "初始化失败"}，代价：${r.cost}）" }
+            var t = tryKernel(target.id, backup = false)
+            // Four-stage catalog experiment (GPT review): account route on at
+            // stage 3 crashed -> stage 1 (no catalog request) -> stage 2
+            // (request, no publish). Stage 4 (original) is the known crash.
+            if (!t.ok && r.label.contains("deepseek-account")) {
+                for (stage in listOf(1, 2)) {
+                    onProgress("账号路由阶段3仍崩，自动试阶段$stage（内核 $ver）…")
+                    diag.setCatalogStage(context, stage)
+                    t = tryKernel(target.id, backup = false)
+                    if (t.ok) break
+                }
+                if (t.ok) kept += "${r.label}，停在目录实验阶段 ${diag.catalogStage(context)}"
+            }
+            if (t.ok && !kept.any { it.startsWith(r.label) }) kept += r.label
+            else if (!t.ok) { r.revert(); diag.setCatalogStage(context, 3); culprits += "${r.label}（${if (t.crashed) "仍崩" else "初始化失败"}，代价：${r.cost}）" }
         }
         // Final start in the minimal state (last trial may have left it stopped).
         if (_state.value != EngineState.Ready) runCatching { restartActiveKernel() }

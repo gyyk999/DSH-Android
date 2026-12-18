@@ -67,6 +67,9 @@ object EngineDiagFlags {
     fun setDisableAndroidAccount(c: Context, on: Boolean) = prefs(c).edit().putBoolean("disable_android_account", on).commit()
     fun disableLlmAccountRoute(c: Context) = prefs(c).getBoolean("disable_llm_account_route", prefs(c).getBoolean("disable_account_route", false))
     fun setDisableLlmAccountRoute(c: Context, on: Boolean) = prefs(c).edit().putBoolean("disable_llm_account_route", on).commit()
+    /** Catalog experiment stage (GPT review): 1 no request, 2 request no publish, 3 new logic, 4 original. */
+    fun catalogStage(c: Context) = prefs(c).getInt("catalog_stage", 3)
+    fun setCatalogStage(c: Context, v: Int) = prefs(c).edit().putInt("catalog_stage", v).commit()
     /** Auto-restore (round 4) finished once; formal default needs no diagnosis tap. */
     fun restoreDone(c: Context) = prefs(c).getBoolean("auto_restore_v2_done", false)
     fun setRestoreDone(c: Context, on: Boolean) = prefs(c).edit().putBoolean("auto_restore_v2_done", on).commit()
