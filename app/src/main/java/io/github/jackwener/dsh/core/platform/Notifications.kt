@@ -144,7 +144,39 @@ object Notifications {
         NotificationManagerCompat.from(context).notify(sessionId, ID_SESSION_LIVE, b.build())
     }
 
-    /** The turn ended: the Live Update goes away (the finished-turn notification, if any, is [ID_SESSION]). */
+    /**
+     * The turn finished: the island stays as a completed Live Update (full progress, [shortText] on
+     * the chip) for a minute instead of vanishing, so the user can see 任务已完成 and tap back into
+     * the conversation; tapping dismisses it (auto-cancel, and opening the session cancels it too),
+     * otherwise the system times it out. The ordinary finished-turn notification ([ID_SESSION])
+     * still posts in the background, so missing the minute loses nothing; onlyAlertOnce keeps this
+     * from dinging a second time.
+     */
+    fun postLiveDone(context: Context, sessionId: String, title: String, text: String, shortText: String) {
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
+        val b = NotificationCompat.Builder(context, CHANNEL_TASKS)
+            .setSmallIcon(R.drawable.ic_stat_dsh)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setShortCriticalText(shortText)
+            .setStyle(NotificationCompat.ProgressStyle().setProgress(100))
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setRequestPromotedOngoing(true)
+            .setWhen(System.currentTimeMillis())
+            .setShowWhen(true)
+            .setAutoCancel(true)
+            .setTimeoutAfter(LIVE_DONE_MS)
+            .setContentIntent(openSession(context, sessionId))
+        @Suppress("MissingPermission")
+        NotificationManagerCompat.from(context).notify(sessionId, ID_SESSION_LIVE, b.build())
+    }
+
+    /** How long the completed island stays before the system removes it. */
+    private const val LIVE_DONE_MS = 60_000L
+
+    /** Removes the Live Update (the user opened the conversation, or the turn failed / was stopped). */
     fun cancelLive(context: Context, sessionId: String) =
         NotificationManagerCompat.from(context).cancel(sessionId, ID_SESSION_LIVE)
 

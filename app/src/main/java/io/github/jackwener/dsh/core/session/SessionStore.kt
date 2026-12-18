@@ -191,15 +191,32 @@ class SessionStore @Inject constructor(
 
     /**
      * The running turn's Live Update (灵动岛, Android 16 promoted ongoing): posted while the user's own
-     * conversation runs, its text following the current step / 等待确认, removed when the turn ends
-     * (the finished-turn notification then takes over, see [onTurnFinished]). Plugin background
+     * conversation runs, its text following the current step / 等待确认. When the turn completes the
+     * island stays a minute as 任务已完成 (tap back in, or it times out) instead of vanishing; a
+     * failed / stopped turn, a queued next prompt, or the user already watching it removes it.
+     * Plugin background
      * sessions, subagents and automations never get one.
      */
     private fun refreshLive(s: SessionLive) {
         val id = s.sessionId
         if (id !in ownedRoots || '/' in id || ruleIdOfSession(id) != null) return
         if (!s.running) {
-            if (livePosted.remove(id) != null) runCatching { SessionNotices.liveDone(context, id) }
+            if (livePosted.remove(id) == null) return
+            val last = Projector.conversation(s.events, running = false).turns.lastOrNull()
+            val watching = isViewed(id) && AppVisibility.isForeground
+            runCatching {
+                if (watching || s.queue.isNotEmpty() || last?.status != TurnStatus.Completed) {
+                    SessionNotices.liveDone(context, id)
+                } else if (last.endReason?.continuable == true) {
+                    SessionNotices.liveFinished(context, id, s.title,
+                        context.getString(R.string.notif_not_finished_generic),
+                        context.getString(R.string.live_not_finished_short))
+                } else {
+                    SessionNotices.liveFinished(context, id, s.title,
+                        context.getString(R.string.notif_done_generic),
+                        context.getString(R.string.live_done_short))
+                }
+            }.onFailure { android.util.Log.w(TAG, "live update finish failed", it) }
             return
         }
         val startedAt = s.runStartedAt ?: System.currentTimeMillis()
@@ -241,7 +258,7 @@ class SessionStore @Inject constructor(
     fun setViewing(viewer: Any, sessionId: String?) {
         if (sessionId == null) viewers.remove(viewer) else viewers[viewer] = sessionId
         if (sessionId != null) {
-            runCatching { Notifications.cancelSession(context, sessionId) }
+            runCatching { Notifications.cancelSession(context, sessionId); Notifications.cancelLive(context, sessionId) }
             scope.launch { dao.setUnread(sessionId, false) }
         }
     }

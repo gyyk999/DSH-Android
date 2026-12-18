@@ -58,6 +58,10 @@ object SessionNotices {
         Notifications.postLive(context, sessionId, title(context, null, liveTitle), step, startedAt, cancel)
     }
 
+    /** The finished turn's island: stays a minute showing [text] (任务已完成), tap opens the conversation. */
+    fun liveFinished(context: Context, sessionId: String, liveTitle: String, text: String, shortText: String) =
+        Notifications.postLiveDone(context, sessionId, title(context, null, liveTitle), text, shortText)
+
     fun liveDone(context: Context, sessionId: String) = Notifications.cancelLive(context, sessionId)
 
     /** The conversation's title as the list shows it; the app name before it has one. */
