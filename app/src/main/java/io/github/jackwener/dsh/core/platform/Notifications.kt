@@ -6,6 +6,10 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import io.github.jackwener.dsh.MainActivity
@@ -120,11 +124,13 @@ object Notifications {
     /**
      * The running turn as an Android 16 Live Update: a promoted ongoing notification the system
      * renders as a status-bar chip (HyperOS: its island) with the elapsed time counting up, plus a
-     * pinned card. Title = the conversation, text = the current step, tap opens the conversation,
-     * [cancel] stops the run. On older Android / ROMs that do not promote it, this is a plain
+     * pinned card. Title = the conversation, text = the current step, tap opens the conversation;
+     * [actions] is 取消 while it runs, or 允许一次 / 拒绝 while an approval waits. On older Android /
+     * ROMs that do not promote it, this is a plain
      * ongoing notification. Re-posted (same tag+id) only when the step changes.
      */
-    fun postLive(context: Context, sessionId: String, title: String, text: String, startedAt: Long, cancel: PendingIntent) {
+    fun postLive(context: Context, sessionId: String, title: String, text: String, startedAt: Long,
+                 actions: List<Pair<String, PendingIntent>>) {
         if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
         val b = NotificationCompat.Builder(context, CHANNEL_TASKS)
             .setSmallIcon(R.drawable.ic_stat_dsh)
@@ -139,7 +145,7 @@ object Notifications {
             .setUsesChronometer(true)
             .setShowWhen(true)
             .setContentIntent(openSession(context, sessionId))
-            .addAction(0, context.getString(R.string.cancel), cancel)
+        actions.forEach { (label, intent) -> b.addAction(0, label, intent) }
         @Suppress("MissingPermission")
         NotificationManagerCompat.from(context).notify(sessionId, ID_SESSION_LIVE, b.build())
     }
@@ -152,7 +158,7 @@ object Notifications {
      * still posts in the background, so missing the minute loses nothing; onlyAlertOnce keeps this
      * from dinging a second time.
      */
-    fun postLiveDone(context: Context, sessionId: String, title: String, text: String, shortText: String) {
+    fun postLiveDone(context: Context, sessionId: String, title: String, text: String, shortText: String, vibrate: Boolean) {
         if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
         val b = NotificationCompat.Builder(context, CHANNEL_TASKS)
             .setSmallIcon(R.drawable.ic_stat_dsh)
@@ -171,6 +177,15 @@ object Notifications {
             .setContentIntent(openSession(context, sessionId))
         @Suppress("MissingPermission")
         NotificationManagerCompat.from(context).notify(sessionId, ID_SESSION_LIVE, b.build())
+        if (vibrate) buzz(context)
+    }
+
+    /** Two short pulses: the task finished, look at the island. */
+    private fun buzz(context: Context) = runCatching {
+        val vibrator = if (Build.VERSION.SDK_INT >= 31)
+            context.getSystemService(VibratorManager::class.java)?.defaultVibrator
+        else @Suppress("DEPRECATION") context.getSystemService(Vibrator::class.java)
+        vibrator?.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 200, 120, 200), -1))
     }
 
     /** How long the completed island stays before the system removes it. */

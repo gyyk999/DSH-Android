@@ -51,16 +51,26 @@ object SessionNotices {
      * blocks it), the chip counts up from [startedAt]. Caller (SessionStore) decides the session may
      * show one and de-duplicates unchanged steps.
      */
-    fun live(context: Context, sessionId: String, liveTitle: String, step: String, startedAt: Long) {
-        val cancel = PendingIntent.getBroadcast(context, "live-cancel:$sessionId".hashCode(),
-            Intent(context, LiveCancelReceiver::class.java).setData(Uri.fromParts("dsh-live-cancel", sessionId, null)),
+    fun live(context: Context, sessionId: String, liveTitle: String, step: String, startedAt: Long, approvalKey: String?) {
+        fun broadcast(tag: String, intent: Intent) = PendingIntent.getBroadcast(context, tag.hashCode(), intent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        Notifications.postLive(context, sessionId, title(context, null, liveTitle), step, startedAt, cancel)
+        val actions = if (approvalKey != null) {
+            // An approval waits: answer it from the island, no need to open the app.
+            listOf(ApprovalOutcome.AllowOnce to R.string.allow_once, ApprovalOutcome.Reject to R.string.reject).map { (outcome, label) ->
+                context.getString(label) to broadcast("live-approval:$approvalKey:$outcome",
+                    Intent(context, LiveApprovalReceiver::class.java)
+                        .setData(Uri.fromParts("dsh-live-approval", "$approvalKey/$outcome", null))
+                        .putExtra(LiveApprovalReceiver.EXTRA_KEY, approvalKey)
+                        .putExtra(LiveApprovalReceiver.EXTRA_OUTCOME, outcome.name))
+            }
+        } else listOf(context.getString(R.string.cancel) to broadcast("live-cancel:$sessionId",
+            Intent(context, LiveCancelReceiver::class.java).setData(Uri.fromParts("dsh-live-cancel", sessionId, null))))
+        Notifications.postLive(context, sessionId, title(context, null, liveTitle), step, startedAt, actions)
     }
 
     /** The finished turn's island: stays a minute showing [text] (任务已完成), tap opens the conversation. */
-    fun liveFinished(context: Context, sessionId: String, liveTitle: String, text: String, shortText: String) =
-        Notifications.postLiveDone(context, sessionId, title(context, null, liveTitle), text, shortText)
+    fun liveFinished(context: Context, sessionId: String, liveTitle: String, text: String, shortText: String, vibrate: Boolean) =
+        Notifications.postLiveDone(context, sessionId, title(context, null, liveTitle), text, shortText, vibrate)
 
     fun liveDone(context: Context, sessionId: String) = Notifications.cancelLive(context, sessionId)
 

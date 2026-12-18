@@ -201,7 +201,9 @@ class SessionStore @Inject constructor(
         val id = s.sessionId
         if (id !in ownedRoots || '/' in id || ruleIdOfSession(id) != null) return
         if (!s.running) {
-            if (livePosted.remove(id) == null) return
+            val posted = livePosted.remove(id) ?: return
+            val startedAt = posted.substringAfterLast('|').toLongOrNull()
+            val duration = startedAt?.let { " · " + context.getString(R.string.live_duration, formatDuration(System.currentTimeMillis() - it)) } ?: ""
             val last = Projector.conversation(s.events, running = false).turns.lastOrNull()
             val watching = isViewed(id) && AppVisibility.isForeground
             runCatching {
@@ -209,12 +211,12 @@ class SessionStore @Inject constructor(
                     SessionNotices.liveDone(context, id)
                 } else if (last.endReason?.continuable == true) {
                     SessionNotices.liveFinished(context, id, s.title,
-                        context.getString(R.string.notif_not_finished_generic),
-                        context.getString(R.string.live_not_finished_short))
+                        context.getString(R.string.notif_not_finished_generic) + duration,
+                        context.getString(R.string.live_not_finished_short), vibrate = false)
                 } else {
                     SessionNotices.liveFinished(context, id, s.title,
-                        context.getString(R.string.notif_done_generic),
-                        context.getString(R.string.live_done_short))
+                        context.getString(R.string.notif_done_generic) + duration,
+                        context.getString(R.string.live_done_short), vibrate = true)
                 }
             }.onFailure { android.util.Log.w(TAG, "live update finish failed", it) }
             return
@@ -231,10 +233,20 @@ class SessionStore @Inject constructor(
                 ?.data?.s("name")?.let { context.getString(R.string.live_step_tool, it) }
                 ?: context.getString(R.string.live_thinking)
         }
-        val sig = "${s.title}|$step|$startedAt"
+        val sig = "${s.title}|$step|${s.approval?.requestKey}|$startedAt"
         if (livePosted.put(id, sig) == sig) return
-        runCatching { SessionNotices.live(context, id, s.title, step, startedAt) }
+        runCatching { SessionNotices.live(context, id, s.title, step, startedAt, s.approval?.requestKey) }
             .onFailure { android.util.Log.w(TAG, "live update failed", it) }
+    }
+
+    /** 45秒 / 3分20秒 / 1时5分, for the completed island's 用时. */
+    private fun formatDuration(ms: Long): String {
+        val sec = (ms / 1000).coerceAtLeast(0)
+        return when {
+            sec < 60 -> context.getString(R.string.live_duration_s, sec)
+            sec < 3600 -> context.getString(R.string.live_duration_ms, sec / 60, sec % 60)
+            else -> context.getString(R.string.live_duration_hm, sec / 3600, sec % 3600 / 60)
+        }
     }
 
     private fun EventEntity.toLogged() = LoggedEvent(seq, type, time, RpcJson.parseToJsonElement(json) as JsonObject)
