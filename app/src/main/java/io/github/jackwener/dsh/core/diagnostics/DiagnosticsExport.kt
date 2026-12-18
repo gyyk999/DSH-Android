@@ -33,7 +33,9 @@ object DiagnosticsExport {
 
     /** Writes the export; returns the path to show (e.g. `Download/DSH-Android/dsh-diagnostics-….txt`). */
     fun export(context: Context, report: String): String {
-        val body = text(report, EngineDiagnostics.logTail(context, LOG_CHARS)).toByteArray()
+        EngineDiagnostics.collectExitInfo(context)
+        val exits = EngineDiagnostics.exitRecords(context).joinToString("\n\n") { runCatching { it.file.readText() }.getOrDefault("") }
+        val body = text(report + "\n\n== engine exit records ==\n" + exits.ifBlank { "(none)" }, EngineDiagnostics.logTail(context, LOG_CHARS)).toByteArray()
         val name = fileName()
         runCatching {
             val values = ContentValues().apply {

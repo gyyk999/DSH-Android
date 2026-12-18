@@ -56,6 +56,11 @@ class VoiceInput internal constructor(private val context: Context, private val 
         private set
     val active get() = state is VoiceState.Listening || state is VoiceState.Countdown
 
+    /** Download/setup status shown in the strip while the offline model prepares. */
+    var statusText: String? by mutableStateOf(null)
+        private set
+    private var offline: OfflineVoice.Session? = null
+    private var offlineJob: Job? = null
     internal var onSend: () -> Unit = {}
     internal var requestPermission: () -> Unit = {}
 
@@ -76,6 +81,37 @@ class VoiceInput internal constructor(private val context: Context, private val 
     fun start() {
         cancel()
         draft = composer.text
+        if (!permissionGranted()) { requestPermission(); return }
+        startOffline()
+    }
+
+    /** Offline sherpa-onnx first (Xiaomi exposes no system recognizer); system chain only if it fails. */
+    private fun startOffline() {
+        dispatch(VoiceEvent.Start)
+        offlineJob = scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                if (!OfflineVoice.ready(context)) {
+                    statusText = "首次使用：下载离线语音模型…"
+                    OfflineVoice.download(context) { f -> statusText = "下载离线语音模型 ${(f * 100).toInt()}%" }
+                }
+                statusText = "加载离线语音模型…"
+                val session = OfflineVoice.create(context)
+                offline = session
+                statusText = null
+                session.run(
+                    onReady = { scope.launch { dispatch(VoiceEvent.Ready) } },
+                    onLevel = { v -> scope.launch { dispatch(VoiceEvent.Level(v * 10f - 2f)) } },
+                    onPartial = { t -> scope.launch { dispatch(VoiceEvent.Partial(t)) } },
+                    onFinal = { t -> scope.launch { dispatch(VoiceEvent.Final(t)) } })
+            }.onFailure {
+                statusText = null
+                if (state is VoiceState.Listening && (state as VoiceState.Listening).text.isEmpty()) startSystem()
+            }
+            offline?.release(); offline = null
+        }
+    }
+
+    private fun startSystem() {
         val services = serviceRecognizers()
         val canOnDevice = Build.VERSION.SDK_INT >= 31 && runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(context) }.getOrDefault(false)
         // Implicit default binding counts as a candidate unless the default is
@@ -99,12 +135,13 @@ class VoiceInput internal constructor(private val context: Context, private val 
     /** Stops taking audio: the recognizer then delivers the final result (nothing heard yet: just cancels). */
     fun stop() {
         val s = state as? VoiceState.Listening ?: return
+        offline?.let { it.stop(); return }
         val r = recognizer
         if (r != null && s.text.isNotEmpty()) r.stopListening() else cancel()
     }
 
     /** Keeps whatever is in the composer and sends nothing. */
-    fun cancel() { if (state != VoiceState.Idle) dispatch(VoiceEvent.Cancel) }
+    fun cancel() { offline?.stop(); statusText = null; if (state != VoiceState.Idle) dispatch(VoiceEvent.Cancel) }
 
     /** The user typed in the composer while we were writing to it. */
     fun onUserEdit() = cancel()

@@ -519,6 +519,14 @@ private fun AboutSection(vm: SettingsViewModel) {
             trailing = { DIcon(R.drawable.dsw_chevron_right_outline, size = 14.dp, tint = c.labelTertiary) })
     }
     report?.let { DiagnosticsSheet(it, vm::closeDiagnostics) }
+    SettingsGroupTitle("引擎诊断标志（逐个试，重启引擎生效）")
+    SettingsCard {
+        var diagTick by remember { mutableStateOf(0) }
+        io.github.jackwener.dsh.core.engine.EngineDiagFlags.FLAGS.forEachIndexed { i, (flag, desc) ->
+            SettingsRow(flag, desc, divider = i > 0,
+                trailing = { DSwitch(vm.diagFlagOn(flag).also { diagTick }, { on -> vm.setDiagFlag(flag, on); diagTick++ }) })
+        }
+    }
     SettingsGroupTitle(stringResource(R.string.keep_alive))
     KeepAliveCard(vm)
     vm.engineLog?.let { log ->

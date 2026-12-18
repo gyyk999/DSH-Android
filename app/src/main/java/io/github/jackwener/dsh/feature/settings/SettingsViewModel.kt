@@ -254,6 +254,8 @@ class SettingsViewModel @Inject constructor(
     /** Only the degraded (untrusted) agent screen works on this phone (#60); the setting says what that means. */
     val agentScreenDegraded: Boolean get() = agentScreen.degradedReason != null
     fun restartEngine() = viewModelScope.launch { sessions.restartEngine() }
+    fun diagFlagOn(flag: String) = io.github.jackwener.dsh.core.engine.EngineDiagFlags.isOn(context, flag)
+    fun setDiagFlag(flag: String, on: Boolean) { io.github.jackwener.dsh.core.engine.EngineDiagFlags.set(context, flag, on); restartEngine() }
 
     // ---- kernel (engine) management: slots, download, switch with rollback ----
     suspend fun kernelSlots(): Pair<List<KernelSlot>, String> = withContext(Dispatchers.IO) {

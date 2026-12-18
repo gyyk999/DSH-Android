@@ -100,6 +100,25 @@ jobs:
           path: native-build.log
           if-no-files-found: ignore
           retention-days: 7
+      - name: Archive unstripped libnode symbols by BuildId
+        if: always()
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          SO=toolchains/out/symbols/libnode.so
+          [ -f "$SO" ] || SO=toolchains/out/arm64-v8a/libnode.so
+          mkdir -p symbols-archive
+          BID="$(llvm-readelf -n "$SO" 2>/dev/null | grep -oE 'Build ID: [0-9a-f]+' | cut -d' ' -f3 || true)"
+          cp "$SO" "symbols-archive/libnode-${BID:-unknown}.so"
+          echo "BuildId=${BID:-unknown}" > symbols-archive/BUILDID.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        continue-on-error: true
+        with:
+          name: libnode-symbols
+          path: symbols-archive/
+          if-no-files-found: ignore
+          retention-days: 30
       # A SyntaxError in a plugin package silently unregisters its whole SDK
       # surface at runtime (WorkBuddy login, 2026-12-17); fail the build instead.
       - name: Check plugin JS syntax + account registration

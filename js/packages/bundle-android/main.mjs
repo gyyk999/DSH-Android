@@ -16,7 +16,14 @@
 // Extra argv after this script reaches the booted app unchanged (like bin.js's inner args).
 import { installCrashRecorder, markBoot, prepareBoot } from '@dsh-android/plugin-extensions/boot.js'
 
+// Boot-stage markers for the 0.3 signal-11 hunt (2026-12-18): _rawDebug writes
+// straight to stderr (engine.log), unbuffered, so the last marker before a
+// native crash names the stage. Cheap; keep until 0.3 boots on device.
+const stage = (n) => process._rawDebug(`[boot-stage] ${n} heap=${Math.round(process.memoryUsage().heapUsed / 1048576)}MB`)
+stage('00 entry')
+
 const boot = prepareBoot(process.env)
+stage('01 prepareBoot done')
 // What the app's overlay rows and plugins may reference (`!!js process.env.…`): the node
 // launcher, the AT_SECURE preload for node children, the npm stdio MCP server project.
 process.env.DSH_NODE_BIN ||= boot.packageManager.command
@@ -40,7 +47,10 @@ process.argv = [
   ...boot.patchFiles.flatMap(file => ['--patch', file]),
   ...process.argv.slice(2),
 ]
+stage('02 importing dsh bin')
 const { runCli } = await import('@deepseek-ai/dsh/lib/bin.js')
+stage('03 dsh bin imported, runCli')
 await runCli({ packageManager: boot.packageManager })
+stage('04 runCli returned')
 ready = true
 markBoot('ready', boot.paths)

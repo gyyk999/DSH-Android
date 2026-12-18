@@ -123,7 +123,9 @@ object EngineDiagnostics {
         text.append("pid=${info.pid} importance=${info.importance} pss=${info.pss}kB rss=${info.rss}kB\n")
         val trace = runCatching { info.traceInputStream?.use { it.readBytes() } }.getOrNull()
         if (trace != null && trace.isNotEmpty()) {
-            if (info.reason == ApplicationExitInfo.REASON_CRASH_NATIVE) {
+            // SIGNALED (signal 11) can carry the same protobuf tombstone as CRASH_NATIVE;
+            // binary trace (non-text) is saved raw either way, never decoded as UTF-8.
+            if (info.reason == ApplicationExitInfo.REASON_CRASH_NATIVE || trace.any { (it.toInt() and 0xff) !in 0x09..0x0d && (it.toInt() and 0xff) !in 0x20..0x7e }) {
                 File(dir, "tombstone-$ts.pb").writeBytes(trace)
                 text.append("\ntombstone-$ts.pb (protobuf; decode with pbtombstone or ndk-stack). Readable strings:\n")
                 printableStrings(trace).take(120).forEach { text.append(it).append('\n') }
