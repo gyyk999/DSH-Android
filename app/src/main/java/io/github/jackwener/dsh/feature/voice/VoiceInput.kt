@@ -1,7 +1,6 @@
 package io.github.jackwener.dsh.feature.voice
 
 import android.Manifest
-import android.app.Activity
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -41,9 +40,9 @@ import java.util.Locale
  * Speech → composer text: the system recognizer streams partial results into the draft, and the
  * final text is sent after a short countdown ([VoiceMachine]) unless the user edits or cancels.
  *
- * Recognizer choice: the on-device one (API 31+) when the system has it, else a recognition
- * service other than DSH's own stub (when DSH is the default assistant, the system default
- * recognizer *is* that stub), else the RECOGNIZE_SPEECH activity of some app, else the keyboard.
+ * Recognizer choice: the on-device one (API 31+) when the system has it, else recognition
+ * services other than DSH's own stub, else offline sherpa-onnx in-app. Never the
+ * RECOGNIZE_SPEECH activity — its grey system listening box is not our UI.
  */
 @Stable
 class VoiceInput internal constructor(private val context: Context, private val composer: ComposerState, private val scope: CoroutineScope) {
@@ -54,7 +53,11 @@ class VoiceInput internal constructor(private val context: Context, private val 
 
     internal var onSend: () -> Unit = {}
     internal var requestPermission: () -> Unit = {}
-    internal var launchActivity: (Intent) -> Boolean = { false }
+    /** Download/setup status shown in the strip while the offline model prepares. */
+    var statusText: String? by mutableStateOf(null)
+        private set
+    private var offline: OfflineVoice.Session? = null
+    private var offlineJob: Job? = null
 
     private var recognizer: SpeechRecognizer? = null
     private var onDevice = false
@@ -66,39 +69,61 @@ class VoiceInput internal constructor(private val context: Context, private val 
     fun start() {
         cancel()
         draft = composer.text
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) { requestPermission(); return }
+        // System recognizers first (in-app, no UI of their own); once they have
+        // all refused on this device (Xiaomi), go straight to offline sherpa
+        // instead of re-walking the chain. Never the RECOGNIZE_SPEECH activity:
+        // its grey system "正在倾听" box is not our UI.
+        val prefs = context.getSharedPreferences("voice", Context.MODE_PRIVATE)
+        if (prefs.getBoolean("system_failed", false)) { dispatch(VoiceEvent.Start); startOffline(); return }
         val services = serviceRecognizers()
         val canOnDevice = Build.VERSION.SDK_INT >= 31 && runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(context) }.getOrDefault(false)
-        if (!canOnDevice && services.isEmpty()) {
-            // No in-app recognizer: a recognizer activity needs no microphone permission of ours.
-            if (launchActivity(recognizeIntent())) dispatch(VoiceEvent.Start) else dispatch(VoiceEvent.Start).also { dispatch(VoiceEvent.Error(VoiceError.NoRecognizer)) }
-            return
-        }
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) { requestPermission(); return }
+        if (!canOnDevice && services.isEmpty()) { dispatch(VoiceEvent.Start); startOffline(); return }
         dispatch(VoiceEvent.Start)
         listen(onDevice = canOnDevice, services, 0)
+    }
+
+    /** Offline sherpa-onnx in-app recognition; model (~70 MB) downloads once on first use. */
+    private fun startOffline() {
+        offlineJob = scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                if (!OfflineVoice.ready(context)) {
+                    statusText = "首次使用：下载离线语音模型…"
+                    OfflineVoice.download(context) { f -> statusText = "下载离线语音模型 ${(f * 100).toInt()}%" }
+                }
+                statusText = "加载离线语音模型…"
+                val session = OfflineVoice.create(context)
+                offline = session
+                statusText = null
+                session.run(
+                    onReady = { scope.launch { dispatch(VoiceEvent.Ready) } },
+                    onLevel = { v -> scope.launch { dispatch(VoiceEvent.Level(v * 10f - 2f)) } },
+                    onPartial = { t -> scope.launch { dispatch(VoiceEvent.Partial(t)) } },
+                    onFinal = { t -> scope.launch { dispatch(VoiceEvent.Final(t)) } })
+            }.onFailure {
+                statusText = null
+                scope.launch { if (state is VoiceState.Listening) dispatch(VoiceEvent.Error(VoiceError.NoRecognizer)) }
+            }
+            offline?.release(); offline = null
+        }
     }
 
     /** Stops taking audio: the recognizer then delivers the final result (nothing heard yet: just cancels). */
     fun stop() {
         val s = state as? VoiceState.Listening ?: return
+        offline?.let { it.stop(); return }
         val r = recognizer
         if (r != null && s.text.isNotEmpty()) r.stopListening() else cancel()
     }
 
     /** Keeps whatever is in the composer and sends nothing. */
-    fun cancel() { if (state != VoiceState.Idle) dispatch(VoiceEvent.Cancel) }
+    fun cancel() { offline?.stop(); statusText = null; if (state != VoiceState.Idle) dispatch(VoiceEvent.Cancel) }
 
     /** The user typed in the composer while we were writing to it. */
     fun onUserEdit() = cancel()
 
     internal fun onPermission(granted: Boolean) {
         if (granted) start() else { dispatch(VoiceEvent.Start); dispatch(VoiceEvent.Error(VoiceError.Permission)) }
-    }
-
-    internal fun onActivityResult(resultCode: Int, data: Intent?) {
-        val text = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull().orEmpty()
-        // The recognizer activity covering the panel stopped it (and so cancelled): listen again to take the result.
-        if (resultCode == Activity.RESULT_OK && text.isNotBlank()) { dispatch(VoiceEvent.Start); dispatch(VoiceEvent.Final(text)) } else cancel()
     }
 
     internal fun release() { cancel(); destroyRecognizer() }
@@ -139,18 +164,20 @@ class VoiceInput internal constructor(private val context: Context, private val 
         }
     }
 
-    /** Next recognizer in line, then the RECOGNIZE_SPEECH activity, then the error itself. */
+    /** Next recognizer in line, then offline sherpa (never the system activity box). */
     private fun fallback(services: List<ComponentName>, index: Int, error: Int) {
         if (onDevice && services.isNotEmpty()) return listen(onDevice = false, services, 0)
         if (index + 1 < services.size) return listen(onDevice = false, services, index + 1)
         destroyRecognizer()
-        if (launchActivity(recognizeIntent())) return
         // Our own permission really is missing: ask again rather than erroring.
         if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             cancel(); requestPermission(); return
         }
-        dispatch(VoiceEvent.Error(VoiceMachine.errorOf(error)))
+        // Every system recognizer refused: remember it and use offline sherpa
+        // in-app instead of the system activity's grey listening box.
+        context.getSharedPreferences("voice", Context.MODE_PRIVATE).edit().putBoolean("system_failed", true).apply()
+        startOffline()
     }
 
     private fun best(b: Bundle?) = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
@@ -231,10 +258,8 @@ fun rememberVoiceInput(composer: ComposerState, onSend: () -> Unit): VoiceInput 
     val voice = remember(composer) { VoiceInput(context, composer, scope) }
     val send by rememberUpdatedState(onSend)
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { voice.onPermission(it) }
-    val activity = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { voice.onActivityResult(it.resultCode, it.data) }
     voice.onSend = { send() }
     voice.requestPermission = { permission.launch(Manifest.permission.RECORD_AUDIO) }
-    voice.launchActivity = { i -> i.resolveActivity(context.packageManager) != null && runCatching { activity.launch(i) }.isSuccess }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(voice, lifecycle) {
         // Leaving the screen stops listening and any pending auto-send; the text stays in the draft.

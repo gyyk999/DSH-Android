@@ -1000,6 +1000,17 @@ class SessionStore @Inject constructor(
     }
 
     private suspend fun recordUsage(data: JsonObject) {
+        // WorkBuddy per-turn charge (plugin's turn-credit capture): accumulate
+        // today's actual spend as it happens, so 今日消耗 does not depend on
+        // when the WorkBuddy page first recorded a balance baseline.
+        (data.o("usage")?.get("workbuddyCredits") as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
+            ?.takeIf { it > 0 }?.let { charge ->
+                val prefs = context.getSharedPreferences("workbuddy_credits", android.content.Context.MODE_PRIVATE)
+                val today = java.time.LocalDate.now().toString()
+                val used = if (prefs.getString("turn_date", null) == today)
+                    prefs.getString("turn_used", null)?.toDoubleOrNull() ?: 0.0 else 0.0
+                prefs.edit().putString("turn_date", today).putString("turn_used", (used + charge).toString()).apply()
+            }
         val u = Usage.of(data.o("usage")) ?: return
         val day = LocalDate.now().toString()
         val cur = usage.get(day) ?: UsageEntity(day, 0, 0, 0)

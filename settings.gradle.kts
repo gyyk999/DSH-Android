@@ -10,6 +10,7 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        maven { url = uri("https://jitpack.io") } // sherpa-onnx offline ASR AAR
     }
 }
 rootProject.name = "DSH-Android"

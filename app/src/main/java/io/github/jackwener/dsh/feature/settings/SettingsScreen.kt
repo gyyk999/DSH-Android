@@ -676,6 +676,7 @@ private fun WorkBuddySection(vm: SettingsViewModel) {
     var busy by rememberSaveable { mutableStateOf(false) }
     var doc by remember { mutableStateOf<kotlinx.serialization.json.JsonObject?>(null) }
     var loading by remember { mutableStateOf(false) }
+    var usedToday by remember { mutableStateOf<Double?>(null) }
     fun obj(el: kotlinx.serialization.json.JsonElement?) = el as? kotlinx.serialization.json.JsonObject
     fun str(el: kotlinx.serialization.json.JsonElement?, key: String): String? =
         (obj(el)?.get(key) as? kotlinx.serialization.json.JsonPrimitive)?.content
@@ -691,6 +692,28 @@ private fun WorkBuddySection(vm: SettingsViewModel) {
         try {
             val answer = obj(vm.workbuddyStatus(region))
             doc = answer
+            // 今日消耗, tracked on every status read (not in composition):
+            // balance drops since today's first read, and the plugin's
+            // per-turn charges accumulated by SessionStore — whichever is
+            // larger, so spending before this page was first opened today
+            // still counts and the two never double-count. Keyed by region
+            // only: the masked account name is not a stable key.
+            num(obj(answer?.get("credits")), "total")?.let { total ->
+                val prefs = context.getSharedPreferences("workbuddy_credits", android.content.Context.MODE_PRIVATE)
+                val today = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.getDefault()).format(java.util.Date())
+                var dropUsed = 0.0
+                if (prefs.getString(region + "_date", null) == today) {
+                    val last = prefs.getString(region + "_last", null)?.toDoubleOrNull() ?: total
+                    dropUsed = (prefs.getString(region + "_used", null)?.toDoubleOrNull() ?: 0.0) +
+                        (last - total).coerceAtLeast(0.0)
+                }
+                prefs.edit().putString(region + "_date", today)
+                    .putString(region + "_last", total.toString())
+                    .putString(region + "_used", dropUsed.toString()).apply()
+                val turnUsed = if (prefs.getString("turn_date", null) == today)
+                    prefs.getString("turn_used", null)?.toDoubleOrNull() ?: 0.0 else 0.0
+                usedToday = maxOf(dropUsed, turnUsed)
+            }
             if (answer != null && str(answer, "error") == null) {
                 val models = arr(answer, "models").mapNotNull { str(it, "id") }
                 // Display metadata rides along so the composer menu matches this page's rows.
@@ -788,30 +811,11 @@ private fun WorkBuddySection(vm: SettingsViewModel) {
                                 if (amount % 1.0 == 0.0) amount.toLong().toString() else "%.2f".format(amount)) + "）"
                         }
                         Text(stringResource(R.string.wb_credits_expiry, expiryText), style = DshType.body, color = Dsh.colors.labelPrimary)
-                        // No today-consumed field in the API, so track it
-                        // locally: remember today's first balance, and every
-                        // later drop adds to today's used total (a rise is
-                        // check-in/top-up, not negative spending). Resets
-                        // when the date changes.
-                        if (total != null) {
-                            val usedToday = remember(total, region, name) {
-                                val prefs = context.getSharedPreferences("workbuddy_credits", android.content.Context.MODE_PRIVATE)
-                                val key = region + "_" + name
-                                val today = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.getDefault())
-                                    .format(java.util.Date())
-                                var used = 0.0
-                                if (prefs.getString(key + "_date", null) == today) {
-                                    val last = prefs.getString(key + "_last", null)?.toDoubleOrNull() ?: total
-                                    used = (prefs.getString(key + "_used", null)?.toDoubleOrNull() ?: 0.0) +
-                                        (last - total).coerceAtLeast(0.0)
-                                }
-                                prefs.edit().putString(key + "_date", today)
-                                    .putString(key + "_last", total.toString())
-                                    .putString(key + "_used", used.toString()).apply()
-                                used
-                            }
+                        // 今日消耗: see reload() — balance-drop vs per-turn
+                        // charges, whichever larger.
+                        usedToday?.let { used ->
                             Text(stringResource(R.string.wb_credits_today_used,
-                                if (usedToday % 1.0 == 0.0) usedToday.toLong().toString() else "%.2f".format(usedToday)),
+                                if (used % 1.0 == 0.0) used.toLong().toString() else "%.2f".format(used)),
                                 style = DshType.body, color = Dsh.colors.labelPrimary)
                         }
                     }
