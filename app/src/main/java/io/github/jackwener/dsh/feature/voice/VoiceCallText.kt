@@ -181,6 +181,60 @@ object VoiceCallText {
      * never summarised away. Whatever is skipped stays resumable via
      * [SpokenPlan.remaining] ("继续" reads the next batch).
      */
+
+    /** List items of a markdown reply, cleaned for speech. */
+    private fun listItems(md: String): List<String> = md.lines().mapNotNull { line ->
+        Regex("^\\s*(?:[-*+]|\\d+[.、)])\\s+(.+)$").find(line)?.groupValues?.get(1)
+    }.map { colloquial(cleanForSpeech(it)).trimEnd('。') }
+        .filter { it.any { c -> c.isLetterOrDigit() } }
+
+    /**
+     * A list summarised by what it IS, not one fixed "first three" rule:
+     * rankings/hot lists speak the top three titles; choices and short
+     * checklists speak every item (the user has to pick / tick them);
+     * step lists speak the count plus first and last step; anything else
+     * speaks its key points. Never just the first item. Returns spoken
+     * text to remaining items, or null when there is no real list.
+     */
+    private fun listSummary(md: String, items: List<String>): Pair<String, List<String>>? {
+        if (items.size < 3) return null
+        fun title(item: String): String {
+            var t = item.substringBefore(" —").substringBefore("—").substringBefore(" - ")
+            t = t.replace(Regex("[（(][^）)]*[）)]"), "").trim().trimEnd('，', '、', '：', ':')
+            return if (t.length > 30) t.take(30).trimEnd('，', '、') else t
+        }
+        val ranking = listOf("热榜", "热搜", "榜单", "排行榜", "排名", "热度").any { md.contains(it) }
+        val choice = listOf("选哪个", "选一个", "哪个好", "选项", "方案").any { md.contains(it) }
+        val steps = listOf("步骤", "流程", "操作如下").any { md.contains(it) }
+        return when {
+            ranking -> {
+                val label = when {
+                    md.contains("热榜") -> "今日热榜前三条是"
+                    md.contains("热搜") -> "热搜前三条是"
+                    else -> "榜单前三条是"
+                }
+                "$label：" + items.take(3).joinToString("、") { title(it) } + "。" to
+                    items.drop(3).map { "${title(it)}。" }
+            }
+            choice && items.size <= 6 ->
+                "一共${chineseNumber(items.size.toLong())}个选项：" +
+                    items.joinToString("；") { title(it) } + "。你选哪个？" to emptyList()
+            items.sumOf { title(it).length } <= 90 ->
+                "一共${chineseNumber(items.size.toLong())}项：" +
+                    items.joinToString("、") { title(it) } + "。" to emptyList()
+            steps ->
+                "一共${chineseNumber(items.size.toLong())}步。第一步，${title(items.first())}。" +
+                    "最后一步，${title(items.last())}。中间的在屏幕上，说继续我接着念。" to
+                    items.drop(1).dropLast(1).map { "$it。" }
+            else -> {
+                val shown = items.take(4).map { title(it) }
+                "主要包括：" + shown.joinToString("；") + "。" +
+                    if (items.size > shown.size) "其余在屏幕上，说继续我接着念。" else "" to
+                    items.drop(shown.size).map { "$it。" }
+            }
+        }
+    }
+
     fun spokenPlan(md: String, detailScale: Float = 1f): SpokenPlan {
         // Dual channel: model writes a short oral lead paragraph, blank line,
         // then the full screen version. Speak the oral lead (it was written
@@ -196,6 +250,22 @@ object VoiceCallText {
                 val bodyParts = sentences(cleanForSpeech(paras[1])).map { colloquial(it) }
                     .filter { it.any { c -> c.isLetterOrDigit() } }
                 if (oralParts.isNotEmpty() && bodyParts.isNotEmpty()) {
+                    // A list answer whose oral lead names only the first item
+                    // (hot list read as one title) gets a by-content list
+                    // summary instead: rankings top three, choices/short
+                    // lists whole, steps first+last, else key points.
+                    val bodyItems = listItems(paras[1])
+                    val mentioned = bodyItems.count { item ->
+                        val key = item.substringBefore(" —").take(8)
+                        key.length >= 4 && oralClean.contains(key)
+                    }
+                    val summary = if (mentioned < 2) listSummary(paras[1], bodyItems) else null
+                    if (summary != null) {
+                        val riskLine = bodyParts.firstOrNull { part -> RISK_WORDS.any { part.contains(it) } }
+                        var spoken = summary.first
+                        if (riskLine != null && riskLine !in spoken) spoken += riskLine
+                        return SpokenPlan(numbersForSpeech(spoken), summary.second)
+                    }
                     // Oral lead too thin (model wrote only a name/title for a
                     // substantive answer): top it up with the body's key
                     // sentences so the spoken version is a real 3-5 sentence
@@ -220,11 +290,7 @@ object VoiceCallText {
                 }
             }
         }
-        // Lists: total + first three items, each item trimmed to its point.
-        val items = md.lines().mapNotNull { line ->
-            Regex("^\\s*(?:[-*+]|\\d+[.、)])\\s+(.+)$").find(line)?.groupValues?.get(1)
-        }.map { colloquial(cleanForSpeech(it)).trimEnd('。') }
-            .filter { it.any { c -> c.isLetterOrDigit() } }
+        val items = listItems(md)
         var clean = cleanForSpeech(md)
         if (clean.isBlank()) return SpokenPlan("", emptyList())
         // Paired surrogates only: the unpaired class also matched fullwidth
@@ -241,15 +307,13 @@ object VoiceCallText {
         if (parts.isEmpty()) return SpokenPlan("", emptyList())
         val risky = RISK_WORDS.any { clean.contains(it) }
         if (items.size >= 3 && !risky) {
-            val head = parts.firstOrNull { p -> items.none { p.startsWith(it.take(8)) } }
-            val shown = items.take(3).map { if (it.length > 26) it.take(26).trimEnd('，', '、') else it }
-            val spoken = buildString {
-                if (head != null && head.length <= 40) append(head)
-                append("一共${chineseNumber(items.size.toLong())}项。")
-                shown.forEachIndexed { i, item -> append("第${chineseNumber((i + 1).toLong())}，$item。") }
-                append("要继续听，还是选一个？")
+            val summary = listSummary(md, items)
+            if (summary != null) {
+                val head = parts.firstOrNull { p -> items.none { p.startsWith(it.take(8)) } }
+                val spoken = (if (head != null && head.length <= 40 &&
+                    listOf("热榜", "热搜", "榜单").none { summary.first.contains(it) }) head else "") + summary.first
+                return SpokenPlan(numbersForSpeech(spoken), summary.second)
             }
-            return SpokenPlan(numbersForSpeech(spoken), items.drop(3).map { "$it。" })
         }
         // Budget by type: risky content is read nearly whole; a medium
         // answer gets ~30 s; a long report gets conclusion + key points.

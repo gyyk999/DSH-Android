@@ -525,7 +525,8 @@ class VoiceCallController private constructor(private val appContext: Context) {
             "查人说清是谁、做什么、为什么出名或关键数据；查事说清结论、原因和影响；先说结果，再补关键信息。" +
             "语气正式收紧、但念出来顺口，不要书面套话，也不要太随意。例如查峰哥，口头版应念：“峰哥通常指自媒体博主" +
             "峰哥亡命天涯，本名周丽峰。他以纪实旅行和拍摄底层人物纪录片为主要内容，因拍摄深圳三和大神系列走红，" +
-            "目前在多个平台拥有超过一百八十万粉丝。”只有简单操作才一句，如“续上了。”" +
+            "目前在多个平台拥有超过一百八十万粉丝。”列表按内容概括，不能只念第一条：热榜热搜类念前三条标题，"
+            "选项和短清单念全，步骤类报总数和首尾，其他列表概括要点。只有简单操作才一句，如“续上了。”" +
             "数字写口语读法，如七点零级、二零二六年十二月十九日、一百八十万。）"
         /** Island refresh cadence: wave frames while speaking, near-free signature checks otherwise. */
         private const val ISLAND_TICK_MS = 280L

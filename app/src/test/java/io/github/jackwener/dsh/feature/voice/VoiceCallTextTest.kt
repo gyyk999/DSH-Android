@@ -206,13 +206,25 @@ class VoiceCallTextTest {
         val short = VoiceCallText.spokenPlan("已经打开了，正在播放。声音调好了。")
         assertEquals("已经打开了，正在播放。声音调好了。", short.spoken)
         assertTrue(short.remaining.isEmpty())
-        // List: total + first three + choice, rest resumable.
+        // Short checklist: spoken whole, not truncated to three.
         val list = VoiceCallText.spokenPlan("今天有这些安排：\n- 开会\n- 写报告\n- 健身\n- 买菜\n- 看书")
         assertTrue(list.spoken.contains("一共五项"))
-        assertTrue(list.spoken.contains("开会"))
-        assertEquals(2, list.remaining.size)
-        val cont = VoiceCallText.continuationBatch(list.remaining, false)
-        assertTrue(cont.spoken.contains("买菜"))
+        assertTrue(list.spoken.contains("看书"))
+        assertTrue(list.remaining.isEmpty())
+        // Hot list: top three titles, rest resumable, never only the first.
+        val hot = VoiceCallText.spokenPlan(
+            "已打开抖音，今日热榜第一条是吴宜泽锁定年终世界第一。\n\n" +
+            "抖音热榜（热度：万）：\n1. 吴宜泽锁定年终世界第一 — 1206.9\n2. 冬天的鲜香麻辣都在锅里 — 1168.1\n" +
+            "3. 数说2026全国粮食增产 — 1150.0\n4. 智神星一号完成垂直起降技术验证 — 1110.1\n5. 日本政府正式确定新版安保三文件 — 1054.0")
+        assertTrue(hot.spoken.contains("今日热榜前三条"))
+        assertTrue(hot.spoken.contains("冬天的鲜香麻辣"))
+        assertTrue(hot.spoken.contains("粮食增产"))
+        assertTrue(hot.remaining.isNotEmpty())
+        // Steps: count + first + last, not first three.
+        val steps = VoiceCallText.spokenPlan(
+            "操作步骤如下：\n1. 打开设置页面找到通用选项\n2. 点开存储空间管理入口\n3. 选择清理缓存按钮确认\n4. 等待清理完成返回桌面")
+        assertTrue(steps.spoken.contains("一共四步"))
+        assertTrue(steps.spoken.contains("最后一步"))
         // Risk content is not summarised away.
         val risk = VoiceCallText.spokenPlan("删除失败了。文件还在原处，没有动过。需要确认后再重试一次。")
         assertTrue(risk.spoken.contains("删除失败"))
