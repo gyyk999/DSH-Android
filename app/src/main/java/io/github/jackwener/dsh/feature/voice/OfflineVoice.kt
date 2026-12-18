@@ -167,10 +167,27 @@ object OfflineVoice {
         }
 
         fun stop() { stopped = true; runCatching { record?.stop() } }
-        fun release() { stop(); runCatching { recognizer.release() }; runCatching { vad.release() } }
+        // Recognizer/VAD stay resident in the cache below; only capture stops.
+        fun release() { stop() }
     }
 
+    // Resident model: creating OnlineRecognizer loads ~26 MB of ONNX graphs
+    // (~1 s on device), so it must not be rebuilt/released per mic tap.
+    @Volatile private var cached: Pair<OnlineRecognizer, Vad>? = null
+
+    fun isLoaded() = cached != null
+
+    /** Warm the resident model in the background when files are already on disk. */
+    fun preload(c: Context) {
+        if (cached != null || !ready(c)) return
+        Thread { runCatching { create(c) } }.apply { isDaemon = true }.start()
+    }
+
+    @Synchronized
     fun create(c: Context): Session {
+        cached?.let { return Session(it.first, it.second) }
+        // Drop the old ~199 MB bilingual model's leftovers; never loaded again.
+        runCatching { File(c.filesDir, "voice-model").deleteRecursively() }
         val d = dir(c)
         val recognizer = OnlineRecognizer(null, OnlineRecognizerConfig(
             featConfig = FeatureConfig(sampleRate = 16000, featureDim = 80),
@@ -186,6 +203,7 @@ object OfflineVoice {
         val vad = Vad(null, VadModelConfig(
             sileroVadModelConfig = SileroVadModelConfig(model = File(d, "silero_vad.onnx").path, threshold = 0.5f),
             sampleRate = 16000, numThreads = 1, provider = "cpu"))
+        cached = recognizer to vad
         return Session(recognizer, vad)
     }
 }

@@ -59,6 +59,13 @@ class VoiceInput internal constructor(private val context: Context, private val 
     private var offline: OfflineVoice.Session? = null
     private var offlineJob: Job? = null
 
+    init {
+        // If this device already fell back to offline, warm the resident
+        // model now so the first mic tap starts speaking immediately.
+        if (context.getSharedPreferences("voice", Context.MODE_PRIVATE).getBoolean("system_failed", false))
+            OfflineVoice.preload(context)
+    }
+
     private var recognizer: SpeechRecognizer? = null
     private var onDevice = false
     private var draft = ""
@@ -91,7 +98,7 @@ class VoiceInput internal constructor(private val context: Context, private val 
                     statusText = "首次使用：下载离线语音模型（约26MB）…"
                     OfflineVoice.download(context) { f -> statusText = "下载离线语音模型 ${(f * 100).toInt()}%" }
                 }
-                statusText = "加载离线语音模型…"
+                if (!OfflineVoice.isLoaded()) statusText = "加载离线语音模型…"
                 val session = OfflineVoice.create(context)
                 offline = session
                 statusText = null
