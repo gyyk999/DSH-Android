@@ -36,7 +36,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -46,7 +45,6 @@ import io.github.jackwener.dsh.core.designsystem.BtnVariant
 import io.github.jackwener.dsh.core.designsystem.DButton
 import io.github.jackwener.dsh.core.designsystem.DCheckbox
 import io.github.jackwener.dsh.core.designsystem.DIcon
-import io.github.jackwener.dsh.core.designsystem.DInput
 import io.github.jackwener.dsh.core.designsystem.Dsh
 import io.github.jackwener.dsh.core.designsystem.DshType
 import io.github.jackwener.dsh.core.designsystem.FilterPill
@@ -217,20 +215,28 @@ fun WorkBuddyModelsCard(
                         if (wbStr(m, "supportsImages") == "true") stringResource(R.string.wb_images) else null,
                     ).joinToString(" · ")
                     if (meta.isNotEmpty()) Text(meta, style = DshType.xxs12, color = c.labelTertiary)
-                    var budgetText by remember(id, budgets[id]) { mutableStateOf(budgets[id]?.toString().orEmpty()) }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(stringResource(R.string.wb_context_budget), style = DshType.xxs12, color = c.labelSecondary)
-                            DInput(budgetText, { budgetText = it.filter { ch -> ch.isDigit() } },
-                                placeholder = (nativeCtx ?: ctx)?.toString() ?: "", keyboardType = KeyboardType.Number)
+                    // Context budget as sparse tiers (like reasoning effort):
+                    // 300K / 600K below the model's real maximum, and the maximum
+                    // itself as the top tier (960K model -> 960K, 1M -> 1M).
+                    // 默认 = the model's actual maximum, no budget saved.
+                    val maxCtx = nativeCtx ?: ctx
+                    if (maxCtx != null && maxCtx > 0) {
+                        Text(stringResource(R.string.wb_context_budget), style = DshType.xxs12, color = c.labelSecondary)
+                        fun tierLabel(t: Long) = Fmt.tokens(t).replace(".0K", "K").replace(".0M", "M")
+                        val tiers = (listOf(300_000L, 600_000L).filter { it < maxCtx } + maxCtx).distinct().sorted()
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilterPill(stringResource(R.string.wb_context_default, tierLabel(maxCtx)),
+                                budgets[id] == null || budgets[id] == maxCtx) {
+                                val next = budgets - id; budgetDraft = next; save(budgetMap = next)
+                            }
+                            tiers.filter { it != maxCtx }.forEach { t ->
+                                FilterPill(tierLabel(t), budgets[id] == t) {
+                                    val next = budgets + (id to t); budgetDraft = next; save(budgetMap = next)
+                                }
+                            }
                         }
-                        DButton(stringResource(R.string.wb_apply), {
-                            val v = budgetText.toLongOrNull()
-                            val next = if (v == null || v <= 0) budgets - id else budgets + (id to v)
-                            budgetDraft = next; save(budgetMap = next)
-                        }, variant = BtnVariant.Outline, size = BtnSize.Sm, enabled = !saving)
+                        Text(stringResource(R.string.wb_context_budget_hint), style = DshType.xxs12, color = c.labelTertiary)
                     }
-                    Text(stringResource(R.string.wb_context_budget_hint), style = DshType.xxs12, color = c.labelTertiary)
                 }
             }
         }

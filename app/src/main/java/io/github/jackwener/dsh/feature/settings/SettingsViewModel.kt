@@ -131,6 +131,7 @@ class SettingsViewModel @Inject constructor(
         region: String,
         models: List<String>,
         meta: Map<String, io.github.jackwener.dsh.core.provider.ModelDisplayMeta> = emptyMap(),
+        limits: Map<String, io.github.jackwener.dsh.core.provider.ModelLimits> = emptyMap(),
     ) {
         val id = if (region == "global") "workbuddy-global" else "workbuddy"
         if (models.isEmpty()) { repo.deleteProvider(id); return }
@@ -139,6 +140,7 @@ class SettingsViewModel @Inject constructor(
             name = if (region == "global") "WorkBuddy 国际版" else "WorkBuddy 国内版",
             baseUrl = "", models = models, enabled = true, verified = models,
             modelMeta = meta.filterKeys { it in models },
+            limits = limits.filterKeys { it in models },
         ))
     }
     val keyStatus = MutableStateFlow<String?>(null)
