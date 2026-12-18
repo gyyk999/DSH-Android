@@ -146,8 +146,8 @@ jobs:
         run: ./gradlew :app:assemble${{ inputs.build_type == 'debug' && 'Debug' || 'Release' }} -Pdsh.engineOut=${{ github.workspace }}/toolchains/out/engine -Pdsh.nativeOut=${{ github.workspace }}/toolchains/out/jniLibs -Pdsh.signing.storeFile=$RUNNER_TEMP/dsh-release.p12 -Pdsh.signing.storePassword=$DSH_KEYSTORE_PASSWORD -Pdsh.signing.keyAlias=dsh -Pdsh.signing.keyPassword=$DSH_KEYSTORE_PASSWORD --stacktrace
       - uses: actions/upload-artifact@v4
         with:
-          name: dsh-${{ inputs.build_type }}-apk
-          path: app/build/outputs/apk/${{ inputs.build_type }}/*.apk
+          name: dsh-${{ inputs.build_type || 'release' }}-apk
+          path: app/build/outputs/apk/${{ inputs.build_type || 'release' }}/*.apk
       - name: Publish engine kernel release
         if: inputs.publish_engine
         env:
