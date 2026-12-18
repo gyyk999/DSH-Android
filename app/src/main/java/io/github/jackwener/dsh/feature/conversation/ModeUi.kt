@@ -90,7 +90,7 @@ fun ModeChip(
             }
             if (!locked) Chevron(Modifier.padding(start = 2.dp), size = 12.dp)
         }
-        DMenu(open, { onOpen(false) }) {
+        DMenu(open, { onOpen(false) }, focusable = false) {
             MenuSectionTitle(stringResource(R.string.mode_menu_title))
             if (locked) {
                 MenuItem(label, { onOpen(false) }, ModeUi.icon(mode), selected = true)

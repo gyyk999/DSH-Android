@@ -335,7 +335,7 @@ fun Composer(
                 Box(Modifier.size(28.dp).clip(CircleShape).background(c.selector).pressable({ if (settled()) plusOpen = true }, CircleShape), contentAlignment = Alignment.Center) {
                     DIcon(R.drawable.dsw_plus_outline, size = 14.dp, tint = c.labelPrimary, contentDescription = stringResource(R.string.plus_hint))
                 }
-                DMenu(plusOpen || slashOpen, { plusOpen = false; slashOpen = false; if (state.text == "/") state.text = "" }, focusable = !slashOpen) {
+                DMenu(plusOpen || slashOpen, { plusOpen = false; slashOpen = false; if (state.text == "/") state.text = "" }, focusable = false) {
                     val close = { plusOpen = false; slashOpen = false; if (state.text == "/") state.text = "" }
                     MenuSectionTitle(stringResource(R.string.menu_add))
                     MenuItem(stringResource(R.string.menu_image), { close(); pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, R.drawable.dsw_fullscreen_outline)
@@ -348,7 +348,7 @@ fun Composer(
                 Chip(PresetUi.icon(preset), if (narrow) null else stringResource(PresetUi.label(preset)), { if (settled()) presetOpen = true },
                     description = stringResource(R.string.permission_chip_desc, stringResource(PresetUi.label(preset))),
                     tint = if (full) c.warnLabel else c.labelSecondary, background = if (full) c.warnTertiary else Color.Transparent)
-                DMenu(presetOpen, { presetOpen = false }) {
+                DMenu(presetOpen, { presetOpen = false }, focusable = false) {
                     PermissionPreset.entries.forEach { p ->
                         MenuItem(stringResource(PresetUi.label(p)), {
                             presetOpen = false
@@ -378,7 +378,7 @@ fun Composer(
                     }
                     Chevron(Modifier.padding(start = 2.dp), size = 12.dp)
                 }
-                ModelMenuPopup(modelOpen, { modelOpen = false }) {
+                ModelMenuPopup(modelOpen, { modelOpen = false }, focusable = ModelSearch.shown(Models.size + providers.filter { it.enabled && it.models.isNotEmpty() }.sumOf { it.models.size })) {
                     val listed = providers.filter { it.enabled && it.models.isNotEmpty() }
                     // A long list (many third-party models) gets a search field: model id, display name or provider.
                     val searchable = ModelSearch.shown(Models.size + listed.sumOf { it.models.size })
@@ -491,8 +491,27 @@ fun ContextRing(tokens: Long, window: Long, source: io.github.jackwener.dsh.core
             Spacer(Modifier.width(4.dp))
             Text("$pct%", style = DshType.xs13, color = c.labelTertiary)
         }
-        DMenu(open, { open = false }) {
-            Column(Modifier.width(240.dp).padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (open) {
+            val density = LocalDensity.current
+            val marginPx = with(density) { 16.dp.roundToPx() }
+            val gapPx = with(density) { 8.dp.roundToPx() }
+            val provider = remember(marginPx, gapPx) {
+                object : PopupPositionProvider {
+                    override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize): IntOffset {
+                        // Centered on screen with a real margin (the dropdown
+                        // hugged the left edge and clipped its text).
+                        val x = ((windowSize.width - popupContentSize.width) / 2)
+                            .coerceIn(marginPx, maxOf(marginPx, windowSize.width - popupContentSize.width - marginPx))
+                        val y = (anchorBounds.top - popupContentSize.height - gapPx).coerceAtLeast(marginPx)
+                        return IntOffset(x, y)
+                    }
+                }
+            }
+            Popup(popupPositionProvider = provider, onDismissRequest = { open = false },
+                properties = PopupProperties(focusable = false)) {
+            Column(Modifier.width(260.dp).shadow(8.dp, Radius.lg).clip(Radius.lg)
+                .background(if (c.isDark) Color(0xFF303136) else Color(0xFFF8F9FA))
+                .border(Hairline, c.borderL2, Radius.lg).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(stringResource(R.string.context_used), style = DshType.xs13, color = c.labelSecondary)
                     Text(" $pct%", style = DshType.xs13.copy(fontWeight = FontWeight(600)), color = c.labelPrimary)
@@ -505,6 +524,7 @@ fun ContextRing(tokens: Long, window: Long, source: io.github.jackwener.dsh.core
                 // Third-party windows come from /models, the user, or the default: say which.
                 if (source != null) Text(stringResource(R.string.context_window_src, Fmt.tokens(window),
                     stringResource(io.github.jackwener.dsh.feature.settings.limitSourceLabel(source))), style = DshType.xxs12, color = c.labelTertiary)
+            }
             }
         }
     }
@@ -694,11 +714,15 @@ private fun ModelMenuRow(
             ModelBrandIcon(id, name, iconSize = 24.dp)
             Text(name, Modifier.weight(1f), style = DshType.s14m.copy(lineHeight = 19.sp), color = c.labelPrimary,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (effort != null && onEffort != null) Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                Effort.entries.forEach { e ->
-                    Text(e.label, Modifier.clip(Radius.sm).background(if (e == effort) c.selector else Color.Transparent)
-                        .pressable({ onEffort(e) }, Radius.sm).padding(horizontal = 5.dp, vertical = 3.dp),
-                        style = DshType.xxs12, color = if (e == effort) c.labelPrimary else c.labelCaption, maxLines = 1)
+            if (effort != null && onEffort != null) {
+                // Only the current level shows (four levels squeezed the model
+                // name into ellipsis); tap cycles Off -> Low -> High -> Max.
+                val next = Effort.entries[(effort.ordinal + 1) % Effort.entries.size]
+                Row(Modifier.clip(Radius.sm).background(c.selector)
+                    .pressable({ onEffort(next) }, Radius.sm).padding(start = 7.dp, end = 3.dp, top = 3.dp, bottom = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text(effort.label, style = DshType.xxs12, color = c.labelPrimary, maxLines = 1)
+                    Chevron(size = 10.dp)
                 }
             }
             if (badgeLabel != null) ModelBadgeChip(badgeLabel, badgeColor)
@@ -718,7 +742,7 @@ private fun ModelMenuRow(
  * clamped to a 12dp screen margin, scrollable when the list is long.
  */
 @Composable
-private fun ModelMenuPopup(expanded: Boolean, onDismiss: () -> Unit, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+private fun ModelMenuPopup(expanded: Boolean, onDismiss: () -> Unit, focusable: Boolean = false, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
     if (!expanded) return
     val c = Dsh.colors
     val config = LocalConfiguration.current
@@ -730,17 +754,18 @@ private fun ModelMenuPopup(expanded: Boolean, onDismiss: () -> Unit, content: @C
     val provider = remember(marginPx, gapPx) {
         object : PopupPositionProvider {
             override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize): IntOffset {
-                // Centered on screen (was anchored above the chip, which
-                // pushed tall menus against the top edge, off-center).
                 val x = ((windowSize.width - popupContentSize.width) / 2)
                     .coerceIn(marginPx, maxOf(marginPx, windowSize.width - popupContentSize.width - marginPx))
-                val y = ((windowSize.height - popupContentSize.height) / 2).coerceAtLeast(marginPx)
+                // Anchored above the chip (not screen-centered): with the
+                // keyboard up the window shrinks and a centered menu shoved
+                // over / pushed the composer down.
+                val y = (anchorBounds.top - popupContentSize.height - gapPx).coerceAtLeast(marginPx)
                 return IntOffset(x, y)
             }
         }
     }
     Popup(popupPositionProvider = provider, onDismissRequest = onDismiss,
-        properties = PopupProperties(focusable = true)) {
+        properties = PopupProperties(focusable = focusable)) {
         Column(
             Modifier.width(widthDp).heightIn(max = maxHeightDp)
                 .shadow(12.dp, Radius.xl)
