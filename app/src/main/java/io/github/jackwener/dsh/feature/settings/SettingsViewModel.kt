@@ -257,6 +257,47 @@ class SettingsViewModel @Inject constructor(
     fun diagFlagOn(flag: String) = io.github.jackwener.dsh.core.engine.EngineDiagFlags.isOn(context, flag)
     fun setDiagFlag(flag: String, on: Boolean) { io.github.jackwener.dsh.core.engine.EngineDiagFlags.set(context, flag, on); restartEngine() }
 
+    /** Auto-diagnosis progress/result line; null = idle, never run. */
+    val autoDiag = MutableStateFlow<String?>(null)
+    val autoDiagRunning = MutableStateFlow(false)
+
+    /**
+     * One-tap bisection (Evan 2026-12-18: no manual switch flipping): try each
+     * diagnostic flag alone on the newest installed kernel, cheapest first.
+     * First flag that boots stays on with that kernel; if none boots, flags
+     * clear, the previous kernel restarts, and the result says so.
+     */
+    fun runAutoDiag() {
+        if (autoDiagRunning.value) return
+        if (sessions.hasEngineRuns()) { autoDiag.value = "有对话正在运行，等它结束再自动诊断"; return }
+        autoDiagRunning.value = true
+        viewModelScope.launch {
+            try {
+                val slots = withContext(Dispatchers.IO) { KernelManager.listSlots(context) }
+                val target = slots.filter { it.installed || it.bundled }
+                    .maxWithOrNull { a, b -> KernelManager.compareVersions(
+                        KernelManager.displayVersion(a.version), KernelManager.displayVersion(b.version)) }
+                if (target == null) { autoDiag.value = "没有可试的内核"; return@launch }
+                val flags = io.github.jackwener.dsh.core.engine.EngineDiagFlags.FLAGS
+                for ((i, pair) in flags.withIndex()) {
+                    val flag = pair.first
+                    autoDiag.value = "正在自动试第 ${i + 1}/${flags.size} 个：$flag（内核 ${KernelManager.displayVersion(target.version)}）…"
+                    io.github.jackwener.dsh.core.engine.EngineDiagFlags.setOnly(context, flag)
+                    if (engine.tryKernel(target.id, backup = i == 0)) {
+                        autoDiag.value = "成功：$flag 能启动 ${KernelManager.displayVersion(target.version)}，已停在这个标志和内核上"
+                        return@launch
+                    }
+                }
+                io.github.jackwener.dsh.core.engine.EngineDiagFlags.setOnly(context, null)
+                autoDiag.value = "六个标志都试完了，${KernelManager.displayVersion(target.version)} 还是起不来，已回滚旧内核。点上方「复制诊断信息」导出发我"
+                runCatching { engine.restartActiveKernel() }
+            } catch (e: Exception) {
+                autoDiag.value = "自动诊断中断：${e.message ?: e.javaClass.simpleName}，点上方「复制诊断信息」导出发我"
+                runCatching { engine.restartActiveKernel() }
+            } finally { autoDiagRunning.value = false }
+        }
+    }
+
     // ---- kernel (engine) management: slots, download, switch with rollback ----
     suspend fun kernelSlots(): Pair<List<KernelSlot>, String> = withContext(Dispatchers.IO) {
         KernelManager.listSlots(context) to KernelManager.activeSlotId(context)

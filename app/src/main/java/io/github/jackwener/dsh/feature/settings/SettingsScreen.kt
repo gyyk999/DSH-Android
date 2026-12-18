@@ -484,7 +484,7 @@ private fun AboutSection(vm: SettingsViewModel) {
             EngineState.Ready -> stringResource(R.string.engine_ready); EngineState.Starting -> stringResource(R.string.starting_engine)
             EngineState.Stopped -> stringResource(R.string.engine_idle); is EngineState.Failed -> e.message.take(300)
         }, leading = { StateDot(when (engine) { EngineState.Ready -> DotKind.Done; is EngineState.Failed -> DotKind.Error; else -> DotKind.Idle }) },
-            trailing = { DButton(stringResource(R.string.restart_engine), { vm.restartEngine(); vm.runDoctor() }, variant = BtnVariant.Outline, size = BtnSize.Sm) })
+            trailing = { DButton(stringResource(R.string.restart_engine), { vm.restartEngine(); vm.runDoctor() }, variant = BtnVariant.Outline, size = BtnSize.Sm, enabled = !autoRunning) })
         // A plugin that keeps the engine from starting: start once with every third-party plugin paused (PLUGINS-DESIGN §7.6).
         val ext: io.github.jackwener.dsh.feature.extensions.ExtensionsViewModel = hiltViewModel()
         SettingsRow(stringResource(R.string.ext_safe_mode_start), stringResource(R.string.ext_safe_mode_start_desc),
@@ -519,7 +519,14 @@ private fun AboutSection(vm: SettingsViewModel) {
             trailing = { DIcon(R.drawable.dsw_chevron_right_outline, size = 14.dp, tint = c.labelTertiary) })
     }
     report?.let { DiagnosticsSheet(it, vm::closeDiagnostics) }
-    SettingsGroupTitle("引擎诊断标志（逐个试，重启引擎生效）")
+    SettingsGroupTitle("引擎自动诊断")
+    SettingsCard {
+        val autoDiag by vm.autoDiag.collectAsStateWithLifecycle()
+        val autoRunning by vm.autoDiagRunning.collectAsStateWithLifecycle()
+        SettingsRow("自动诊断", autoDiag ?: "一键自动逐个试六个标志切换新内核，哪个能起停哪个；都不行自动回滚旧内核，不用手动操作", divider = false,
+            trailing = { DButton(if (autoRunning) "诊断中…" else "开始自动诊断", { vm.runAutoDiag() }, variant = BtnVariant.Outline, size = BtnSize.Sm) })
+    }
+    SettingsGroupTitle("引擎诊断标志（高级，手动）")
     SettingsCard {
         var diagTick by remember { mutableStateOf(0) }
         io.github.jackwener.dsh.core.engine.EngineDiagFlags.FLAGS.forEachIndexed { i, (flag, desc) ->

@@ -422,6 +422,36 @@ class EngineManager @Inject constructor(
         }
     }
 
+    /**
+     * One auto-diagnosis trial: switch to [slotId] and start; true when Ready
+     * (confirmSwitch runs inside startLocked). On failure the pointer rolls
+     * back WITHOUT restarting the previous kernel — the next trial follows
+     * immediately, so booting the old kernel between trials is wasted work
+     * and would fight the diagnosis loop. Caller restarts the previous
+     * kernel itself when every trial fails.
+     */
+    suspend fun tryKernel(slotId: String, backup: Boolean): Boolean = mutex.withLock {
+        withContext(Dispatchers.IO) { KernelManager.beginSwitch(context, slotId, backup) }
+        shutdownLocked()
+        try {
+            startLocked(settings.current(), secrets.read() != null)
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "auto-diag trial $slotId failed; pointer rolled back", e)
+            withContext(Dispatchers.IO) { KernelManager.rollbackSwitch(context) }
+            shutdownLocked()
+            false
+        }
+    }
+
+    /** Restart whatever kernel the active pointer names (post-diagnosis restore). */
+    suspend fun restartActiveKernel() {
+        mutex.withLock {
+            shutdownLocked()
+            startLocked(settings.current(), secrets.read() != null)
+        }
+    }
+
     /** Hard stop: the SDK has no cancel method, so stopping a turn means stopping the process. */
     suspend fun stop() { mutex.withLock { shutdownLocked() }; keepAlive() }
 

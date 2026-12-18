@@ -299,14 +299,14 @@ object KernelManager {
     }
 
     /** Back up user data, then point at [slotId] as an unconfirmed trial. Caller restarts the engine. */
-    fun beginSwitch(context: Context, slotId: String) {
+    fun beginSwitch(context: Context, slotId: String, backup: Boolean = true) {
         val slot = listSlots(context).firstOrNull { it.id == slotId }
             ?: throw IllegalArgumentException("unknown kernel slot $slotId")
         require(slot.compatible) {
             "kernel ${slot.version} needs app versionCode >= ${slot.minAppVersionCode} / abi ${slot.abi}; this app is ${BuildConfig.VERSION_CODE} / ${Build.SUPPORTED_ABIS.joinToString()}"
         }
         require(slot.bundled || slot.installed) { "kernel ${slot.version} is not installed" }
-        backupData(context)
+        if (backup) backupData(context)
         val previous = activeSlotId(context)
         pendingFile(context).writeText("$slotId\n$previous\n")
         trialFile(context).delete()

@@ -25,4 +25,10 @@ object EngineDiagFlags {
     fun enabled(c: Context): List<String> = FLAGS.map { it.first }.filter { prefs(c).getBoolean(it, false) }
     fun isOn(c: Context, flag: String) = prefs(c).getBoolean(flag, false)
     fun set(c: Context, flag: String, on: Boolean) = prefs(c).edit().putBoolean(flag, on).commit()
+    /** Exactly one flag on (auto-diagnosis bisection); null = all off. */
+    fun setOnly(c: Context, flag: String?) {
+        val e = prefs(c).edit()
+        FLAGS.forEach { e.putBoolean(it.first, it.first == flag) }
+        e.commit()
+    }
 }
