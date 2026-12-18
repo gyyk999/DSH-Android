@@ -380,8 +380,9 @@ fun DMenu(
         val provider = remember(marginPx, gapPx, alignEnd) {
             object : PopupPositionProvider {
                 override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize): IntOffset {
-                    val x = (if (alignEnd) anchorBounds.right - popupContentSize.width else anchorBounds.left)
-                        .coerceIn(marginPx, maxOf(marginPx, windowSize.width - popupContentSize.width - marginPx))
+                    // Consistent composer-edge alignment for every menu (add/permission/mode
+                    // left, context/model right): chip-left varied per menu and looked messy.
+                    val x = if (alignEnd) windowSize.width - popupContentSize.width - marginPx else marginPx
                     // Directly above the anchor (the composer chip), never floating mid-screen.
                     val y = (anchorBounds.top - popupContentSize.height - gapPx).coerceAtLeast(marginPx)
                     return IntOffset(x, y)
