@@ -11,8 +11,6 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Android 16 Live Updates: promoted ongoing notification (status-bar chip / island) while a turn runs. -->
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
-    <!-- Completion buzz for the island (任务完成震动). -->
-    <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
@@ -270,7 +268,6 @@
         </service>
 
         <receiver android:name=".core.trigger.TriggerReceiver" android:exported="false" />
-        <receiver android:name=".core.session.LiveApprovalReceiver" android:exported="false" />
         <receiver android:name=".core.trigger.BootReceiver" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

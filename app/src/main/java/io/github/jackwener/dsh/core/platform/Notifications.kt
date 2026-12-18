@@ -6,10 +6,6 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import io.github.jackwener.dsh.MainActivity
@@ -105,8 +101,7 @@ object Notifications {
      * [sessionId]'s notification in slot [id]: titled with the conversation, replacing its previous one,
      * in the conversations group. Callers decide whether the session may notify at all (SessionVisibility).
      */
-    fun postSession(context: Context, channel: String, sessionId: String, title: String, text: String, id: Int = ID_SESSION,
-                    actions: List<Pair<String, PendingIntent>> = emptyList()) {
+    fun postSession(context: Context, channel: String, sessionId: String, title: String, text: String, id: Int = ID_SESSION) {
         if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
         val b = NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_stat_dsh)
@@ -117,8 +112,6 @@ object Notifications {
             .setGroup(GROUP_SESSIONS)
             .setContentIntent(openSession(context, sessionId))
             .setAutoCancel(true)
-        // A real icon, not 0: some ROMs (HyperOS's island) drop icon-less actions.
-        actions.forEach { (label, intent) -> b.addAction(R.drawable.ic_stat_dsh, label, intent) }
         @Suppress("MissingPermission")
         NotificationManagerCompat.from(context).notify(sessionId, id, b.build())
         updateSessionsSummary(context)
@@ -127,19 +120,17 @@ object Notifications {
     /**
      * The running turn as an Android 16 Live Update: a promoted ongoing notification the system
      * renders as a status-bar chip (HyperOS: its island) with the elapsed time counting up, plus a
-     * pinned card. Title = the conversation, text = the current step, tap opens the conversation;
-     * [actions] is empty while it runs (no 取消: mis-taps), 允许一次 / 拒绝 while an approval waits.
-     * On older Android /
-     * ROMs that do not promote it, this is a plain
+     * pinned card. Title = the conversation, text = the current step, tap opens the conversation.
+     * On older Android / ROMs that do not promote it, this is a plain
      * ongoing notification. Re-posted (same tag+id) only when the step changes.
      */
-    fun postLive(context: Context, sessionId: String, title: String, text: String, startedAt: Long,
-                 actions: List<Pair<String, PendingIntent>>) {
+    fun postLive(context: Context, sessionId: String, title: String, text: String, startedAt: Long) {
         if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
         val b = NotificationCompat.Builder(context, CHANNEL_TASKS)
             .setSmallIcon(R.drawable.ic_stat_dsh)
             .setContentTitle(title)
-            .setContentText(text.lineSequence().firstOrNull() ?: text)
+            .setContentText(text)
+            .setStyle(NotificationCompat.ProgressStyle().setProgressIndeterminate(true))
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -148,17 +139,6 @@ object Notifications {
             .setUsesChronometer(true)
             .setShowWhen(true)
             .setContentIntent(openSession(context, sessionId))
-        if (actions.isEmpty()) {
-            // BigText so the expanded island shows the whole process, one Chinese step per line.
-            b.setStyle(NotificationCompat.BigTextStyle().bigText(text))
-        } else {
-            // An approval waits: no BigText body. The expanded island has a fixed height and a
-            // long body pushes the action row below it, out of sight — the short 等待审批 line
-            // plus the buttons is the whole card. A real icon, not 0: HyperOS drops icon-less
-            // actions on the island.
-            b.setPriority(NotificationCompat.PRIORITY_HIGH)
-            actions.forEach { (label, intent) -> b.addAction(R.drawable.ic_stat_dsh, label, intent) }
-        }
         @Suppress("MissingPermission")
         NotificationManagerCompat.from(context).notify(sessionId, ID_SESSION_LIVE, b.build())
     }
@@ -171,7 +151,7 @@ object Notifications {
      * still posts in the background, so missing the minute loses nothing; onlyAlertOnce keeps this
      * from dinging a second time.
      */
-    fun postLiveDone(context: Context, sessionId: String, title: String, text: String, shortText: String, vibrate: Boolean) {
+    fun postLiveDone(context: Context, sessionId: String, title: String, text: String, shortText: String) {
         if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
         val b = NotificationCompat.Builder(context, CHANNEL_TASKS)
             .setSmallIcon(R.drawable.ic_stat_dsh)
@@ -190,15 +170,30 @@ object Notifications {
             .setContentIntent(openSession(context, sessionId))
         @Suppress("MissingPermission")
         NotificationManagerCompat.from(context).notify(sessionId, ID_SESSION_LIVE, b.build())
-        if (vibrate) buzz(context)
     }
 
-    /** Two short pulses: the task finished, look at the island. */
-    private fun buzz(context: Context) = runCatching {
-        val vibrator = if (Build.VERSION.SDK_INT >= 31)
-            context.getSystemService(VibratorManager::class.java)?.defaultVibrator
-        else @Suppress("DEPRECATION") context.getSystemService(Vibrator::class.java)
-        vibrator?.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 200, 120, 200), -1))
+    /**
+     * The turn is blocked on the user's authorization: like the completed island, it stays as a
+     * distinct Live Update state ([shortText] on the chip) instead of vanishing, until the wait
+     * ends or the user taps through into the conversation to authorize. No island buttons.
+     */
+    fun postLiveNeedsAuth(context: Context, sessionId: String, title: String, text: String, shortText: String) {
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
+        val b = NotificationCompat.Builder(context, CHANNEL_TASKS)
+            .setSmallIcon(R.drawable.ic_stat_dsh)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setShortCriticalText(shortText)
+            .setStyle(NotificationCompat.ProgressStyle().setProgressIndeterminate(true))
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setRequestPromotedOngoing(true)
+            .setWhen(System.currentTimeMillis())
+            .setShowWhen(true)
+            .setContentIntent(openSession(context, sessionId))
+        @Suppress("MissingPermission")
+        NotificationManagerCompat.from(context).notify(sessionId, ID_SESSION_LIVE, b.build())
     }
 
     /** How long the completed island stays before the system removes it. */

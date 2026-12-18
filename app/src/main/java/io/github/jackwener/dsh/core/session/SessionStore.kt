@@ -201,9 +201,7 @@ class SessionStore @Inject constructor(
         val id = s.sessionId
         if (id !in ownedRoots || '/' in id || ruleIdOfSession(id) != null) return
         if (!s.running) {
-            val posted = livePosted.remove(id) ?: return
-            val startedAt = posted.substringAfterLast('|').toLongOrNull()
-            val duration = startedAt?.let { " · " + context.getString(R.string.live_duration, formatDuration(System.currentTimeMillis() - it)) } ?: ""
+            if (livePosted.remove(id) == null) return
             val last = Projector.conversation(s.events, running = false).turns.lastOrNull()
             val watching = isViewed(id) && AppVisibility.isForeground
             runCatching {
@@ -211,71 +209,42 @@ class SessionStore @Inject constructor(
                     SessionNotices.liveDone(context, id)
                 } else if (last.endReason?.continuable == true) {
                     SessionNotices.liveFinished(context, id, s.title,
-                        context.getString(R.string.notif_not_finished_generic) + duration,
-                        context.getString(R.string.live_not_finished_short), vibrate = false)
+                        context.getString(R.string.notif_not_finished_generic),
+                        context.getString(R.string.live_not_finished_short))
                 } else {
                     SessionNotices.liveFinished(context, id, s.title,
-                        context.getString(R.string.notif_done_generic) + duration,
-                        context.getString(R.string.live_done_short), vibrate = true)
+                        context.getString(R.string.notif_done_generic),
+                        context.getString(R.string.live_done_short))
                 }
             }.onFailure { android.util.Log.w(TAG, "live update finish failed", it) }
             return
         }
         val startedAt = s.runStartedAt ?: System.currentTimeMillis()
-        val step = liveStep(s)
-        val sig = "${s.title}|${step.hashCode()}|${step.length}|${s.approval?.requestKey}|$startedAt"
-        if (livePosted.put(id, sig) == sig) return
-        runCatching { SessionNotices.live(context, id, s.title, step, startedAt, s.approval?.requestKey) }
-            .onFailure { android.util.Log.w(TAG, "live update failed", it) }
-    }
-
-    /**
-     * The island's text: the current status line first (the chip / collapsed island shows it),
-     * then this turn's process as plain Chinese steps, one line each, in order — 正在思考 /
-     * 已完成：打开应用（QQ） / 正在执行：等待屏幕. Never the raw reasoning text (usually English)
-     * and never arguments JSON or tool results; a step is its Chinese name plus its key detail
-     * ([LiveStepText]). An approval waiting shows only its short line, so the 允许一次 / 拒绝
-     * buttons below the text stay inside the expanded island instead of being pushed out of
-     * view by a long body.
-     */
-    private fun liveStep(s: SessionLive): String {
-        s.approval?.let { return LiveStepText.approvalLine(context, it) }
-        val headline = when {
+        val needsAuth = when {
+            s.approval != null -> context.getString(R.string.live_needs_auth) + "：" + s.approval.toolName
+            s.permission != null || s.takeover != null -> context.getString(R.string.live_needs_auth)
+            else -> null
+        }
+        if (needsAuth != null) {
+            val sig = "${s.title}|auth|$needsAuth|$startedAt"
+            if (livePosted.put(id, sig) == sig) return
+            runCatching { SessionNotices.liveNeedsAuth(context, id, s.title, needsAuth, context.getString(R.string.live_needs_auth_short)) }
+                .onFailure { android.util.Log.w(TAG, "live update auth failed", it) }
+            return
+        }
+        val step = when {
             s.question != null -> context.getString(R.string.notif_question_title)
-            s.permission != null || s.takeover != null -> context.getString(R.string.act_question_live)
             s.waitingForUnlock -> context.getString(R.string.notif_unlock_title)
             s.waitingForNetwork -> context.getString(R.string.live_waiting_network)
             s.startingEngine -> context.getString(R.string.starting_engine)
-            else -> null
+            else -> s.events.asReversed().take(50).firstOrNull { it.type == "tool/call" }
+                ?.data?.s("name")?.let { context.getString(R.string.live_step_tool, it) }
+                ?: context.getString(R.string.live_thinking)
         }
-        val blocks = Projector.conversation(s.events, running = true).turns.lastOrNull()?.blocks.orEmpty()
-        val steps = blocks.mapIndexedNotNull { i, b ->
-            val last = i == blocks.lastIndex
-            when (b) {
-                is Block.Reasoning -> context.getString(if (last) R.string.live_thinking else R.string.live_thought)
-                // Narration between steps: keep it only when it already reads as Chinese for the
-                // user; English working notes collapse to one plain line, like reasoning.
-                is Block.Text -> io.github.jackwener.dsh.core.platform.NotificationText.summary(b.text)
-                    ?.takeIf { t -> t.any { it in '一'..'鿿' } }
-                    ?: context.getString(if (last) R.string.live_explaining else R.string.live_explained)
-                is Block.Tool -> LiveStepText.toolLine(context, b)
-                else -> null
-            }
-        }.fold(mutableListOf<String>()) { acc, line -> if (acc.lastOrNull() != line) acc += line; acc }
-        val status = headline ?: blocks.filterIsInstance<Block.Tool>().lastOrNull { it.state == ToolState.Running }
-            ?.let { LiveStepText.toolLine(context, it) } ?: context.getString(R.string.live_thinking)
-        // The status is usually the newest step again; show it once, at the top.
-        return (listOf(status) + steps.filterNot { it == status }).joinToString("\n")
-    }
-
-    /** 45秒 / 3分20秒 / 1时5分, for the completed island's 用时. */
-    private fun formatDuration(ms: Long): String {
-        val sec = (ms / 1000).coerceAtLeast(0)
-        return when {
-            sec < 60 -> context.getString(R.string.live_duration_s, sec)
-            sec < 3600 -> context.getString(R.string.live_duration_ms, sec / 60, sec % 60)
-            else -> context.getString(R.string.live_duration_hm, sec / 3600, sec % 3600 / 60)
-        }
+        val sig = "${s.title}|$step|$startedAt"
+        if (livePosted.put(id, sig) == sig) return
+        runCatching { SessionNotices.live(context, id, s.title, step, startedAt) }
+            .onFailure { android.util.Log.w(TAG, "live update failed", it) }
     }
 
     private fun EventEntity.toLogged() = LoggedEvent(seq, type, time, RpcJson.parseToJsonElement(json) as JsonObject)
@@ -834,11 +803,7 @@ class SessionStore @Inject constructor(
         val deferred = CompletableDeferred<ApprovalOutcome>()
         approvals[key] = deferred
         val outcome = awaitCard(sessionId, PendingApproval(key, sessionId, tool, callId, p.s("reason"), args, risk, risk != Risk.dangerous), key, approvals, deferred) {
-            // The island carries the buttons; the background attention notification carries the
-            // same ones, so the approval can be answered wherever the user meets it.
-            if (!AppVisibility.isForeground) announceWaiting(sessionId, context.getString(R.string.notif_approval_title),
-                context.getString(R.string.notif_approval_text, LiveStepText.toolLabel(context, tool)),
-                actions = SessionNotices.approvalActions(context, key))
+            if (!AppVisibility.isForeground) announceWaiting(sessionId, context.getString(R.string.notif_approval_title), context.getString(R.string.notif_approval_text, tool))
         }
         android.util.Log.i(TAG, "approval $tool answered $outcome; preset now ${flowOf(sessionId).value.preset.id}")
         return when (outcome) {
@@ -980,10 +945,9 @@ class SessionStore @Inject constructor(
      * A card of [sessionId]'s conversation waits for the user: its notification in slot [id] (SessionNotices:
      * only for the user's own sessions, muted or not). Also the unlock wait of a device call (CapabilityHub).
      */
-    suspend fun announceWaiting(sessionId: String, headline: String, detail: String?, id: Int = Notifications.ID_SESSION,
-                                actions: List<Pair<String, android.app.PendingIntent>> = emptyList()) {
+    suspend fun announceWaiting(sessionId: String, headline: String, detail: String?, id: Int = Notifications.ID_SESSION) {
         val owner = rootOf(sessionId)
-        SessionNotices.waiting(context, owner, dao.get(owner), flowOf(owner).value.title, headline, detail, id, actions)
+        SessionNotices.waiting(context, owner, dao.get(owner), flowOf(owner).value.title, headline, detail, id)
     }
 
     /** The wait announced in slot [id] is over. */
