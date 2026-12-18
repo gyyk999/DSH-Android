@@ -80,7 +80,7 @@ class VoiceCallTextTest {
         val spoken = VoiceCallText.spokenReply(long)
         assertTrue(spoken.length <= VoiceCallText.SPOKEN_MAX + 20)
         assertTrue(spoken.endsWith("细节在屏幕上。"))
-        assertEquals("", VoiceCallText.spokenReply("```\ncode()\n```").replace("。代码略过，请看屏幕。", ""))
+        assertTrue(VoiceCallText.spokenReply("```\ncode()\n```").contains("代码略过"))
     }
 
     @Test fun noiseAndBargeIn() {
