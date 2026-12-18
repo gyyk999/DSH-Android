@@ -361,7 +361,12 @@ object VoiceCallText {
 
     /** Rewrite digits as spoken Chinese: dates, times, decimals, percents, quantities. */
     fun numbersForSpeech(text: String): String {
-        var s = text
+        // Version-like dotted sequences (v0.3.11) are spelled by the engine,
+        // not read as numbers; park them behind placeholders meanwhile.
+        val parked = mutableListOf<String>()
+        var s = Regex("\\d+(?:\\.\\d+){2,}").replace(text) { m ->
+            parked += m.value; "\uE000${'a' + parked.lastIndex}\uE001"
+        }
         // Date first, or 2026-12-19 becomes 二千零二十六减十二减十九.
         s = Regex("(\\d{4})[-/](\\d{1,2})[-/](\\d{1,2})").replace(s) { m ->
             digitByDigit(m.groupValues[1]) + "年" + chineseNumber(m.groupValues[2].toLong()) +
@@ -405,6 +410,7 @@ object VoiceCallText {
             if (v == 2L && next != null && next in "个位次数首条张台部件种天年月日分秒倍人") "两"
             else chineseNumber(v)
         }
+        parked.forEachIndexed { i, v -> s = s.replace("\uE000${'a' + i}\uE001", v) }
         return s
     }
 
