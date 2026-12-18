@@ -133,7 +133,7 @@ class EngineManager @Inject constructor(
 
     /** The DeepSeek route: the account only without an API key (dsh's `initializeDefaultModel` precedence). */
     private fun deepSeekRoute(hasKey: Boolean) =
-        if (!hasKey && account.get().signedIn && !EngineDiagFlags.disableAccountRoute(context)) "deepseek-account" else "deepseek-official"
+        if (!hasKey && account.get().signedIn && !EngineDiagFlags.disableLlmAccountRoute(context)) "deepseek-account" else "deepseek-official"
 
     /** The default model's route (`initialize`; conversations send their own, [sessionRoute]). */
     private fun wantedRoute(st: io.github.jackwener.dsh.core.data.Settings, hasKey: Boolean): EngineRoute =
@@ -167,14 +167,16 @@ class EngineManager @Inject constructor(
         val diagRows = buildString {
             append("- id: llm-deepseek\n  config: {\"modelsTimeoutMs\":$listingMs}\n")
             // Step d disables this row below; never emit both entries for one id.
-            if (!EngineDiagFlags.disableAccountRoute(context))
+            if (!EngineDiagFlags.disableLlmAccountRoute(context))
                 append("- id: llm-deepseek-account\n  config: {\"modelsTimeoutMs\":$listingMs}\n")
             // Round 2: prime-suspect native chain off (office-kit -> libreoffice-kit -> koffi).
             if (EngineDiagFlags.disableOffice(context))
                 append("- id: office-kit\n  disabled: true\n- id: tool-document\n  disabled: true\n")
-            // Round 3 step d: account route off, deepseek-official only.
-            if (EngineDiagFlags.disableAccountRoute(context))
-                append("- id: android-account\n  disabled: true\n- id: llm-deepseek-account\n  disabled: true\n")
+            // Round 3 step d / round 4 split: each row independently.
+            if (EngineDiagFlags.disableAndroidAccount(context))
+                append("- id: android-account\n  disabled: true\n")
+            if (EngineDiagFlags.disableLlmAccountRoute(context))
+                append("- id: llm-deepseek-account\n  disabled: true\n")
         }
         return io.github.jackwener.dsh.core.extensions.appendPatchRows(
             renderProfilePatch(providers, webSearch(st, hasKey), io.github.jackwener.dsh.core.provider.appProductToken(io.github.jackwener.dsh.BuildConfig.VERSION_NAME),
@@ -484,6 +486,79 @@ class EngineManager @Inject constructor(
                 ?.takeIf { it.time >= t0 - 5_000 && (it.summary.contains("SIGNALED") || it.summary.contains("CRASH_NATIVE")) }
             TrialResult(false, exit != null, exit?.summary ?: (e.message ?: e.javaClass.simpleName))
         }
+    }
+
+/**
+     * Round 4 formal fix (2026-12-18): round 3 proved the cumulative state
+     * (listing 30s + no workbuddy + safe mode + no account route) boots
+     * 0.3.0-rc.3. Restore one piece at a time, automatically, and keep only
+     * what actually crashes disabled — the minimal state becomes the formal
+     * default, no diagnosis tap needed. Order: listing timeout back to the
+     * 5000 default fix, android-account (badge/bridge SDK surface),
+     * llm-deepseek-account (account model route), safe-mode plugins,
+     * workbuddy provider. A crashed restore is re-disabled and the rest
+     * still get their trial; the summary names the culprit(s) and the cost
+     * (account route off = 1214 badge only via an API-key official listing).
+     * Runs once automatically when a previous crash / disabled state exists;
+     * [force] re-runs from Settings. Returns the summary line.
+     */
+    suspend fun autoRestore(force: Boolean = false, onProgress: (String) -> Unit = {}): String {
+        val diag = EngineDiagFlags
+        if (!force && diag.restoreDone(context)) return diag.restoreSummary(context) ?: ""
+        val slots = withContext(Dispatchers.IO) { KernelManager.listSlots(context) }
+        val target = slots.filter { it.installed || it.bundled }
+            .maxWithOrNull { a, b -> KernelManager.compareVersions(KernelManager.displayVersion(a.version), KernelManager.displayVersion(b.version)) }
+            ?: return "没有可试的内核"
+        val ver = KernelManager.displayVersion(target.version)
+        val anyDisabled = diag.disableWorkbuddy(context) || diag.disableAndroidAccount(context) || diag.disableLlmAccountRoute(context)
+        if (!force && !anyDisabled) {
+            // No crash-driven disabled state: stock default already formal.
+            diag.setRestoreDone(context, true); return ""
+        }
+        // Baseline = round 3's proven cumulative state.
+        diag.setModelsTimeoutMs(context, 30_000)
+        diag.setDisableWorkbuddy(context, true)
+        diag.setDisableAccountRoute(context, true)
+        io.github.jackwener.dsh.core.extensions.SafeModeRequest.request()
+        onProgress("正在确认已知能启动的状态（内核 $ver）…")
+        val base = tryKernel(target.id, backup = true)
+        if (!base.ok) {
+            diag.clearAll(context)
+            runCatching { restartActiveKernel() }
+            val msg = "已知状态也起不来 $ver，已回滚旧内核。点「复制诊断信息」→「分享完整诊断文件」发我"
+            diag.setRestoreSummary(context, msg); onProgress(msg); return msg
+        }
+        data class Restore(val label: String, val cost: String, val apply: () -> Unit, val revert: () -> Unit)
+        val restores = listOf(
+            Restore("模型目录超时恢复 5000 默认修复", "保持 30000（1214 拉取更慢但能到）",
+                { diag.setModelsTimeoutMs(context, 0) }, { diag.setModelsTimeoutMs(context, 30_000) }),
+            Restore("恢复 android-account（1214 徽标链/WorkBuddy 桥）", "徽标链与 WorkBuddy 桥不可用",
+                { diag.setDisableAndroidAccount(context, false) }, { diag.setDisableAndroidAccount(context, true) }),
+            Restore("恢复账号模型路由 deepseek-account", "走 deepseek-official；无 API key 时 1214 徽标拉不到、账号模型不可用",
+                { diag.setDisableLlmAccountRoute(context, false) }, { diag.setDisableLlmAccountRoute(context, true) }),
+            Restore("恢复安全模式暂停的插件", "第三方插件保持暂停（扩展页可逐个启用）",
+                { io.github.jackwener.dsh.core.extensions.SafeModeRequest.requestClear() },
+                { io.github.jackwener.dsh.core.extensions.SafeModeRequest.request() }),
+            Restore("恢复 WorkBuddy provider", "WorkBuddy 模型不可用",
+                { diag.setDisableWorkbuddy(context, false) }, { diag.setDisableWorkbuddy(context, true) }),
+        )
+        val kept = mutableListOf<String>(); val culprits = mutableListOf<String>()
+        for ((i, r) in restores.withIndex()) {
+            onProgress("正在自动恢复第 ${i + 1}/${restores.size} 项：${r.label}（内核 $ver）…" +
+                if (culprits.isEmpty()) "" else "\n已确认凶手：" + culprits.joinToString("；"))
+            r.apply()
+            val t = tryKernel(target.id, backup = false)
+            if (t.ok) kept += r.label else { r.revert(); culprits += "${r.label}（${if (t.crashed) "仍崩" else "初始化失败"}，代价：${r.cost}）" }
+        }
+        // Final start in the minimal state (last trial may have left it stopped).
+        if (_state.value != EngineState.Ready) runCatching { restartActiveKernel() }
+        val msg = if (culprits.isEmpty())
+            "正式版已恢复全部：$ver 正常启动，1214 徽标链、账号路由、插件、WorkBuddy 都恢复"
+        else
+            "正式版已定最小可用状态：$ver 能启动。真正触发崩溃的是：" + culprits.joinToString("；") +
+                "。其余已恢复：" + kept.joinToString("、")
+        diag.setRestoreDone(context, true); diag.setRestoreSummary(context, msg); onProgress(msg)
+        return msg
     }
 
     /** Restart whatever kernel the active pointer names (post-diagnosis restore). */

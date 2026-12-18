@@ -73,14 +73,19 @@ object SafeModeRequest {
     const val ENV = "DSH_ANDROID_SAFE_MODE"
     const val USER = "1"
     const val CRASH_LOOP = "crash-loop"
+    /** Round 4 auto-restore: unpause safe-mode plugins on the next start. */
+    const val CLEAR = "clear"
     @Volatile private var requested = false
+    @Volatile private var clearRequested = false
 
     fun request() { requested = true }
+    fun requestClear() { clearRequested = true }
 
     /** Consumes a pending request ([USER]); else [CRASH_LOOP] when [breakerOpen] and the profile has third-party bundles; else null. */
     fun take(context: Context, breakerOpen: Boolean): String? = take(breakerOpen) { hasThirdPartyBundles(File(context.filesDir, "dsh-home/profiles/android/package.json")) }
 
     internal fun take(breakerOpen: Boolean, hasPlugins: () -> Boolean): String? {
+        if (clearRequested) { clearRequested = false; requested = false; return CLEAR }
         if (requested) { requested = false; return USER }
         return if (breakerOpen && hasPlugins()) CRASH_LOOP else null
     }

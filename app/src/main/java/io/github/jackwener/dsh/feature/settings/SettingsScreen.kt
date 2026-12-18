@@ -523,8 +523,8 @@ private fun AboutSection(vm: SettingsViewModel) {
     SettingsCard {
         val autoDiag by vm.autoDiag.collectAsStateWithLifecycle()
         val autoRunning by vm.autoDiagRunning.collectAsStateWithLifecycle()
-        SettingsRow("自动诊断", autoDiag ?: "一键自动四步试新内核：放宽模型目录拉取→禁 workbuddy→安全模式→禁账号路由，哪个能起停哪个；都不行自动回滚旧内核，不用手动操作", divider = false,
-            trailing = { DButton(if (autoRunning) "诊断中…" else "开始自动诊断", { vm.runAutoDiag() }, variant = BtnVariant.Outline, size = BtnSize.Sm, enabled = !autoRunning) })
+        SettingsRow("自动诊断", autoDiag ?: "正式版已自动逐个恢复账号路由/插件/WorkBuddy，只保留真正触发崩溃的那项禁用；点这里可重新自动检查", divider = false,
+            trailing = { DButton(if (autoRunning) "诊断中…" else "重新自动检查", { vm.runAutoDiag() }, variant = BtnVariant.Outline, size = BtnSize.Sm, enabled = !autoRunning) })
     }
     SettingsGroupTitle("引擎诊断标志（高级，手动）")
     SettingsCard {

@@ -44,6 +44,9 @@ class DshApp : Application() {
             if (settings.get().current().floatingBall) runCatching { FloatingBallService.setEnabled(this@DshApp, true) }
             runCatching { agentScreen.get().restoreLeftoverMutes() }
             // 引擎常驻 (#52): every start of :main, including the one boot / an app update / a re-created engine service causes.
+            // Round 4: one automatic restore pass (minimal culprit state = formal
+            // default), then the usual keep-alive start in that state.
+            runCatching { engine.get().autoRestore() }.onFailure { android.util.Log.e("DshApp", "auto-restore failed", it) }
             runCatching { engine.get().keepAlive() }
         }
     }

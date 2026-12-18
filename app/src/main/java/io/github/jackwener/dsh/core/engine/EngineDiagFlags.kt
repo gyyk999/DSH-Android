@@ -57,11 +57,25 @@ object EngineDiagFlags {
     fun disableWorkbuddy(c: Context) = prefs(c).getBoolean("disable_workbuddy", false)
     fun setDisableWorkbuddy(c: Context, on: Boolean) = prefs(c).edit().putBoolean("disable_workbuddy", on).commit()
     /** Disable android-account + llm-deepseek-account, force deepseek-official (step d). */
-    fun disableAccountRoute(c: Context) = prefs(c).getBoolean("disable_account_route", false)
-    fun setDisableAccountRoute(c: Context, on: Boolean) = prefs(c).edit().putBoolean("disable_account_route", on).commit()
+    fun disableAccountRoute(c: Context) = disableAndroidAccount(c) && disableLlmAccountRoute(c)
+    fun setDisableAccountRoute(c: Context, on: Boolean) { setDisableAndroidAccount(c, on); setDisableLlmAccountRoute(c, on) }
+    // Round 4 (2026-12-18): step d disabled both rows together; split them so
+    // auto-restore can bring back the SDK surface (android-account:
+    // deepseek/models badge chain + workbuddy bridge) separately from the
+    // account model route (llm-deepseek-account). Legacy pref migrates to both.
+    fun disableAndroidAccount(c: Context) = prefs(c).getBoolean("disable_android_account", prefs(c).getBoolean("disable_account_route", false))
+    fun setDisableAndroidAccount(c: Context, on: Boolean) = prefs(c).edit().putBoolean("disable_android_account", on).commit()
+    fun disableLlmAccountRoute(c: Context) = prefs(c).getBoolean("disable_llm_account_route", prefs(c).getBoolean("disable_account_route", false))
+    fun setDisableLlmAccountRoute(c: Context, on: Boolean) = prefs(c).edit().putBoolean("disable_llm_account_route", on).commit()
+    /** Auto-restore (round 4) finished once; formal default needs no diagnosis tap. */
+    fun restoreDone(c: Context) = prefs(c).getBoolean("auto_restore_v1_done", false)
+    fun setRestoreDone(c: Context, on: Boolean) = prefs(c).edit().putBoolean("auto_restore_v1_done", on).commit()
+    /** Human summary of what auto-restore kept disabled (the culprit), for Settings. */
+    fun restoreSummary(c: Context) = prefs(c).getString("auto_restore_summary", null)
+    fun setRestoreSummary(c: Context, v: String?) = prefs(c).edit().putString("auto_restore_summary", v).commit()
     /** Clear every round-2/3 diagnostic switch (all-fail rollback / interrupt). */
     fun clearAll(c: Context) {
         setFlags(c, emptyList()); setDisableOffice(c, false)
-        setModelsTimeoutMs(c, 0); setDisableWorkbuddy(c, false); setDisableAccountRoute(c, false)
+        setModelsTimeoutMs(c, 0); setDisableWorkbuddy(c, false); setDisableAccountRoute(c, false); prefs(c).edit().remove("disable_account_route").commit()
     }
 }

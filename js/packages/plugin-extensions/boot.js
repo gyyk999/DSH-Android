@@ -396,7 +396,18 @@ export function prepareBoot(env = process.env) {
   const thirdParty = bundles.filter(isThirdParty)
   const request = env.DSH_ANDROID_SAFE_MODE
   const forced = request === '1' || request === 'crash-loop'
-  if (!explained && thirdParty.length > 0 && (forced || trailing >= SAFE_MODE_AFTER)) {
+  // Round 4 auto-restore: explicit clear unpauses safe-mode plugins and does
+  // not re-enter safe mode this boot (trailing failed boots are the trials).
+  if (request === 'clear' && state.safeMode.active === true) {
+    const paused = Object.entries(state.suspended).filter(([, x]) => x?.reason === 'safe-mode').map(([name]) => name)
+    for (const name of paused) delete state.suspended[name]
+    const saved = Array.isArray(state.safeMode.savedBundles) ? state.safeMode.savedBundles : []
+    const restore = [...saved.filter(n => paused.includes(n)), ...paused.filter(n => !saved.includes(n))].filter(n => installed.includes(n) && !bundles.includes(n))
+    bundles = [...bundles, ...restore]
+    state.safeMode = NO_SAFE_MODE()
+    changed = true
+  }
+  if (request !== 'clear' && !explained && thirdParty.length > 0 && (forced || trailing >= SAFE_MODE_AFTER)) {
     const reason = request === 'crash-loop' ? 'crash-loop' : forced ? 'requested' : 'boot-failures'
     state.safeMode = { active: true, at: Date.now(), savedBundles: [...bundles], reason, ...version ? { engineVersion: version } : {} }
     for (const name of thirdParty) suspend(name, 'safe-mode')
