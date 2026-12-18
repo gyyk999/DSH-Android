@@ -331,26 +331,27 @@ object VoiceCallText {
     fun chineseNumber(value: Long): String {
         if (value == 0L) return "零"
         if (value < 0) return "负" + chineseNumber(-value)
-        val small = listOf("", "十", "百", "千")
-        val big = listOf("", "万", "亿", "万亿")
-        var rest = value; var section = 0; var out = ""; var pendingZero = false
-        while (rest > 0) {
-            val sec = (rest % 10000).toInt(); rest /= 10000
-            if (sec == 0) { if (out.isNotEmpty()) pendingZero = true; section++; continue }
-            var secStr = ""; var zero = false
+        fun section(sec: Int): String {
+            val small = listOf("", "十", "百", "千")
+            var out = ""; var zero = false
             for (i in 3 downTo 0) {
                 val d = sec / intArrayOf(1, 10, 100, 1000)[i] % 10
                 if (d == 0) { zero = true; continue }
-                if (zero && secStr.isNotEmpty()) secStr += "零"
+                if (zero && out.isNotEmpty()) out += "零"
                 zero = false
                 // 一十 reads as 十 at the head of a section (十一点, not 一十一点).
-                if (!(d == 1 && i == 1 && secStr.isEmpty())) secStr += DIGITS[d]
-                secStr += small[i]
+                if (!(d == 1 && i == 1 && out.isEmpty())) out += DIGITS[d]
+                out += small[i]
             }
-            if (pendingZero && out.isNotEmpty()) secStr += "零"
-            pendingZero = false
-            out = secStr + big[section] + out
-            section++
+            return out
+        }
+        val units = listOf(100_000_000L to "亿", 10_000L to "万", 1L to "")
+        var out = ""
+        for ((div, unit) in units) {
+            val sec = ((value / div) % 10000).toInt()
+            if (sec == 0) continue
+            if (out.isNotEmpty() && sec < 1000) out += "零"
+            out += section(sec) + unit
         }
         return out
     }

@@ -139,7 +139,7 @@ class VoiceCallTextTest {
     @Test fun spokenReplySoundsLikeSpeechNotDocument() {
         // Formal scaffolding and 您 go; the result and the question stay.
         assertEquals(
-            "已经打开网易云音乐了，正在播放你喜欢的歌曲。要切下一首吗？",
+            "已经打开了网易云音乐，正在播放你喜欢的歌曲。要切下一首吗？",
             VoiceCallText.spokenReply(
                 "好的，我已经为您打开了网易云音乐，正在播放您喜欢的歌曲。" +
                     "您可以随时告诉我是否需要切换下一首。"))
