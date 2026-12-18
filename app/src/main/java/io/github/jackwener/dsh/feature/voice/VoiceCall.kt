@@ -70,34 +70,45 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 
 /**
- * System TTS, tuned to sound less robotic: best installed Chinese voice by
- * quality (a very-high network voice can win, equal quality stays offline),
- * breath-sized chunks spoken one at a time so rate/pitch/pause can follow
- * each chunk's punctuation. One short spoken reply at a time; a new reply
- * or a new user turn flushes speech at once.
+ * Edge Xiaoxiao neural TTS first (the voice Evan picked), streamed in
+ * breath-sized chunks with explicit pauses; the tuned system voice is the
+ * fallback when Edge cannot be reached. One short spoken reply at a time:
+ * a new reply replaces queued speech, a new user turn flushes it at once.
+ * Edge failure before any sound falls back; failure after speech started
+ * does not repeat the reply in the other voice.
  */
 private class Speaker(context: Context, private val scope: CoroutineScope) {
     var speaking by mutableStateOf(false)
         private set
-    /** Chunk actually playing now (set on start, not on enqueue) for echo checks. */
+    /** Chunk actually playing now, for echo checks. */
     var currentText: String = ""
         private set
+    /** Only true once Edge has failed AND the fallback has no Chinese voice. */
     var chineseMissing by mutableStateOf(false)
         private set
-    private var ready = false
+    private var systemReady = false
+    private var systemChineseMissing = false
+    /** System-fallback chunks waiting their turn. */
     private val pending = ArrayDeque<String>()
     /** Everything queued or playing, oldest first; echo checks run against all of it. */
-    val queuedTexts: List<String> get() = listOfNotNull(currentText.takeIf { it.isNotEmpty() }) + pending
+    private var queuedTextsState: List<String> = emptyList()
+    val queuedTexts: List<String> get() = queuedTextsState
     private var seq = 0
     private var generation = 0
     private var currentId: String? = null
     private var pauseJob: Job? = null
+    private var edgeJob: Job? = null
+    private var edgeSession: EdgeTtsSession? = null
     private val tts: TextToSpeech = TextToSpeech(context.applicationContext) { status ->
         scope.launch {
-            if (status != TextToSpeech.SUCCESS) { chineseMissing = true; return@launch }
+            if (status != TextToSpeech.SUCCESS) {
+                systemChineseMissing = true
+                if (pending.isNotEmpty()) { pending.clear(); finishSpeech() }
+                return@launch
+            }
             val r = tts.setLanguage(Locale.SIMPLIFIED_CHINESE)
-            chineseMissing = r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED
-            if (chineseMissing) tts.language = Locale.getDefault()
+            systemChineseMissing = r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED
+            if (systemChineseMissing) tts.language = Locale.getDefault()
             runCatching {
                 tts.voices?.filter { it.locale.language == "zh" }
                     ?.maxByOrNull { voice ->
@@ -118,8 +129,8 @@ private class Speaker(context: Context, private val scope: CoroutineScope) {
                     .setUsage(AudioAttributes.USAGE_ASSISTANT)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
             }
-            ready = true
-            speakNext(generation)
+            systemReady = true
+            speakNextSystem(generation)
         }
     }
 
@@ -134,7 +145,7 @@ private class Speaker(context: Context, private val scope: CoroutineScope) {
         })
     }
 
-    /** Speak one assistant reply, short form; stale queued speech is dropped first. */
+    /** Speak one assistant reply, short spoken form; stale speech is dropped first. */
     fun speakReply(text: String) {
         val spoken = VoiceCallText.spokenReply(text)
         if (spoken.isBlank()) return
@@ -149,16 +160,65 @@ private class Speaker(context: Context, private val scope: CoroutineScope) {
     private fun speakChunks(chunks: List<String>) {
         if (chunks.isEmpty()) return
         stop()
-        pending.addAll(chunks)
+        val gen = generation
+        queuedTextsState = chunks
+        currentText = chunks.first()
         speaking = true
-        speakNext(generation)
+        // One chunk per line: EdgeTtsProtocol turns lines into breath pauses,
+        // and audio streams back while later chunks are still synthesising.
+        val session = EdgeTtsSession(chunks.joinToString("\n"))
+        edgeSession = session
+        edgeJob = scope.launch {
+            try {
+                session.run { if (gen == generation) chineseMissing = false }
+                if (gen == generation) finishSpeech()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: EdgeTtsException) {
+                if (gen != generation) return@launch
+                if (e.playedAudio) finishSpeech() else fallbackToSystem(chunks, gen)
+            } catch (t: Throwable) {
+                if (gen == generation) fallbackToSystem(chunks, gen)
+            } finally {
+                if (gen == generation) {
+                    edgeSession = null
+                    edgeJob = null
+                }
+            }
+        }
     }
 
-    private fun speakNext(gen: Int) {
-        if (gen != generation || !ready || currentId != null) return
+    private fun fallbackToSystem(chunks: List<String>, gen: Int) {
+        if (gen != generation) return
+        chineseMissing = systemChineseMissing
+        edgeSession = null
+        edgeJob = null
+        pending.addAll(chunks)
+        speaking = true
+        speakNextSystem(gen)
+        // If the system voice never becomes ready, do not leave the call
+        // stuck in 朗读中 forever.
+        scope.launch {
+            delay(SYSTEM_READY_TIMEOUT_MS)
+            if (gen == generation && !systemReady && pending.isNotEmpty()) {
+                pending.clear()
+                finishSpeech()
+            }
+        }
+    }
+
+    private fun finishSpeech() {
+        speaking = false
+        currentText = ""
+        queuedTextsState = emptyList()
+        edgeSession = null
+        edgeJob = null
+    }
+
+    private fun speakNextSystem(gen: Int) {
+        if (gen != generation || !systemReady || currentId != null) return
         val chunk = pending.removeFirstOrNull() ?: run {
-            speaking = false
-            currentText = ""
+            if (edgeJob?.isActive != true) finishSpeech()
             return
         }
         val prosody = VoiceCallText.prosodyFor(chunk)
@@ -174,7 +234,7 @@ private class Speaker(context: Context, private val scope: CoroutineScope) {
         if (tts.speak(chunk, TextToSpeech.QUEUE_FLUSH, params, id) == TextToSpeech.ERROR) {
             currentId = null
             currentText = ""
-            speakNext(gen)
+            speakNextSystem(gen)
         }
     }
 
@@ -184,25 +244,32 @@ private class Speaker(context: Context, private val scope: CoroutineScope) {
         currentId = null
         currentText = ""
         if (pending.isEmpty()) {
-            speaking = false
+            if (edgeJob?.isActive != true) finishSpeech()
             return
         }
         val gen = generation
         val pause = VoiceCallText.prosodyFor(finished).pauseAfterMs
         pauseJob = scope.launch {
             delay(pause)
-            speakNext(gen)
+            speakNextSystem(gen)
         }
     }
 
     fun stop() {
         generation++
+        edgeSession?.stop(); edgeSession = null
+        edgeJob?.cancel(); edgeJob = null
         pauseJob?.cancel(); pauseJob = null
-        pending.clear(); currentId = null; currentText = ""; speaking = false
+        pending.clear(); currentId = null; currentText = ""
+        queuedTextsState = emptyList(); speaking = false
         runCatching { tts.stop() }
     }
 
     fun shutdown() { stop(); runCatching { tts.shutdown() } }
+
+    private companion object {
+        const val SYSTEM_READY_TIMEOUT_MS = 3_000L
+    }
 }
 
 /**
@@ -543,7 +610,7 @@ fun VoiceCallOverlay(call: VoiceCallController, live: SessionLive) {
         }
         if (call.ttsChineseMissing) {
             Spacer(Modifier.height(8.dp))
-            Text("系统没有中文朗读语音包，回复可能读不出来（文字照常显示）。可在系统设置里给文字转语音装中文包。",
+            Text("Edge 语音没连上，系统也没有中文朗读语音包，回复可能读不出来（文字照常显示）。",
                 style = DshType.xxs12, color = c.warnLabel, textAlign = TextAlign.Center)
         }
         if (!call.accessibilityOn()) {

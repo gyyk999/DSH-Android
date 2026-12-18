@@ -27,7 +27,7 @@ class VoiceCallTextTest {
         val md = "## 结果\n已经**打开**了微信。\n- 第一步完成！\n```\ncode()\n```\n详情看 https://example.com/a"
         val clean = VoiceCallText.cleanForSpeech(md)
         assertFalse(clean.contains("#")); assertFalse(clean.contains("*"))
-        assertFalse(clean.contains("code()")); assertTrue(clean.contains("代码略过"))
+        assertFalse(clean.contains("code()")); assertTrue(clean.contains("代码在屏幕上"))
         val parts = VoiceCallText.sentences("第一句。第二句！第三句没有标点")
         assertEquals(listOf("第一句。", "第二句！", "第三句没有标点"), parts)
         assertEquals(emptyList<String>(), VoiceCallText.sentences(""))
@@ -79,8 +79,8 @@ class VoiceCallTextTest {
         val long = (1..12).joinToString("") { "这是第${it}句比较长的说明文字用来凑长度。" }
         val spoken = VoiceCallText.spokenReply(long)
         assertTrue(spoken.length <= VoiceCallText.SPOKEN_MAX + 20)
-        assertTrue(spoken.endsWith("细节在屏幕上。"))
-        assertTrue(VoiceCallText.spokenReply("```\ncode()\n```").contains("代码略过"))
+        assertTrue(spoken.endsWith("剩下的看屏幕。"))
+        assertTrue(VoiceCallText.spokenReply("```\ncode()\n```").contains("代码在屏幕上"))
     }
 
     @Test fun noiseAndBargeIn() {
@@ -120,7 +120,7 @@ class VoiceCallTextTest {
             .replace("D S H", "DSH"))
         val chunks = VoiceCallText.speechChunks("已经打开网易云了，正在播放第一首歌，声音也调好了。你还要听别的吗？")
         assertTrue(chunks.size >= 2)
-        assertTrue(chunks.all { it.length <= 33 })
+        assertTrue(chunks.all { it.length <= VoiceCallText.CHUNK_MAX + 8 })
         assertTrue(chunks.last().endsWith("？"))
         assertEquals(listOf("出错了，请看屏幕。"), VoiceCallText.speechChunks("出错了，请看屏幕。"))
     }
@@ -133,5 +133,48 @@ class VoiceCallTextTest {
         assertTrue(question.pauseAfterMs > comma.pauseAfterMs)
         assertTrue(statement.rate < 1.0f)
         assertTrue(VoiceCallText.prosodyFor("好了。").rate > statement.rate)
+    }
+
+    @Test fun spokenReplySoundsLikeSpeechNotDocument() {
+        // Formal scaffolding and 您 go; the result and the question stay.
+        assertEquals(
+            "已经打开网易云音乐了，正在播放你喜欢的歌曲。要切下一首吗？",
+            VoiceCallText.spokenReply(
+                "好的，我已经为您打开了网易云音乐，正在播放您喜欢的歌曲。" +
+                    "您可以随时告诉我是否需要切换下一首。"))
+        // Meta-lead announcing the list below is not spoken.
+        assertEquals(
+            "歌已经停了。",
+            VoiceCallText.spokenReply("以下是处理结果：\n\n歌已经停了。\n\n- 已暂停播放\n- 已关闭悬浮窗"))
+        // Long aside in brackets is for reading.
+        assertEquals(
+            "已经调好了。",
+            VoiceCallText.spokenReply("已经调好了（这个设置会影响所有应用的默认播放行为，请注意）。"))
+        // No screen pointer after a question, and none for a short reply.
+        assertFalse(VoiceCallText.spokenReply("已经打开了。要继续吗？").contains("屏幕"))
+    }
+
+    @Test fun sentencesKeepDecimalsAndClosers() {
+        assertEquals(
+            listOf("电量还剩3.5格。", "他说“好了。”", "下一句"),
+            VoiceCallText.sentences("电量还剩3.5格。他说“好了。”下一句"))
+        assertEquals(
+            listOf("第一项", "第二项", "第三项。"),
+            VoiceCallText.sentences("第一项\n第二项\n第三项。"))
+    }
+
+    @Test fun speechChunksBreakRunOnsNaturally() {
+        // No punctuation at all: cut before a breath-starter, never mid-number.
+        val chunks = VoiceCallText.speechChunks(
+            "已经把音量调到百分之八十然后打开了网易云正在播放你喜欢的那首歌声音也调好了还把歌词也打开了")
+        assertTrue(chunks.size >= 3)
+        assertTrue(chunks.all { it.length <= VoiceCallText.CHUNK_MAX + 8 })
+        assertEquals(
+            "已经把音量调到百分之八十然后打开了网易云正在播放你喜欢的那首歌声音也调好了还把歌词也打开了",
+            chunks.joinToString(""))
+        // Clause punctuation is the first choice of cut.
+        val clause = VoiceCallText.speechChunks("已经打开网易云了，正在播放第一首歌，声音也调好了。你还要听别的吗？")
+        assertTrue(clause.first().endsWith("，"))
+        assertTrue(clause.last().endsWith("？"))
     }
 }
