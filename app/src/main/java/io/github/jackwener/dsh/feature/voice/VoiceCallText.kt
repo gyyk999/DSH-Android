@@ -168,7 +168,9 @@ object VoiceCallText {
     fun spokenReply(md: String): String {
         var clean = cleanForSpeech(md)
         if (clean.isBlank()) return ""
-        clean = clean.replace(Regex("[\\uD83C-\\uDBFF\\uDC00-\\uDFFF\\u2600-\\u27BF\\uFE0F]"), "")
+        // Paired surrogates only: the unpaired class also matched fullwidth
+        // commas, which silently ate every breath pause in the reply.
+        clean = clean.replace(Regex("[\\uD83C-\\uDBFF][\\uDC00-\\uDFFF]|[\\u2600-\\u27BF\\uFE0F]"), "")
             .replace("→", "到").replace("~", "到").replace("％", "百分之")
             .replace(Regex("(\\d+(?:\\.\\d+)?)%"), "百分之$1")
             // Long parenthetical asides are for reading, not listening.

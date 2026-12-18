@@ -152,6 +152,8 @@ class VoiceCallTextTest {
             VoiceCallText.spokenReply("已经调好了（这个设置会影响所有应用的默认播放行为，请注意）。"))
         // No screen pointer after a question, and none for a short reply.
         assertFalse(VoiceCallText.spokenReply("已经打开了。要继续吗？").contains("屏幕"))
+        // Fullwidth commas survive emoji stripping: they are the breath pauses.
+        assertTrue(VoiceCallText.spokenReply("已经打开了，正在播放。").contains("，"))
     }
 
     @Test fun sentencesKeepDecimalsAndClosers() {
