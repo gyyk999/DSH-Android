@@ -151,6 +151,97 @@ object VoiceCallText {
     fun isEchoOfAny(heard: String, speakingTexts: List<String>): Boolean =
         speakingTexts.any { isEcho(heard, it) }
 
+
+    // ---- System-voice tuning: pick the least robotic installed voice and
+    // shape rate/pitch/pauses per chunk instead of one flat read-out ----
+
+    data class SpeechProsody(val rate: Float, val pitch: Float, val pauseAfterMs: Long)
+
+    /**
+     * Score an installed Chinese voice. Quality dominates, so a very-high
+     * network voice beats a merely high offline one; at equal quality the
+     * offline voice wins (no mid-call stall). Not-installed voices are
+     * effectively excluded.
+     */
+    fun voiceScore(
+        name: String,
+        languageTag: String,
+        quality: Int,
+        latency: Int,
+        networkRequired: Boolean,
+        notInstalled: Boolean,
+    ): Int {
+        var score = quality * 10
+        val tag = languageTag.lowercase()
+        if (tag == "zh-cn" || tag.startsWith("zh-cn-")) score += 500
+        else if (tag.startsWith("zh")) score += 200
+        val lowerName = name.lowercase()
+        if (listOf("neural", "natural", "premium", "high", "enhanced").any { it in lowerName }) score += 300
+        if (networkRequired) score -= 150
+        if (notInstalled) score -= 10_000
+        score -= (latency / 10).coerceIn(0, 100)
+        return score
+    }
+
+    /** Text shaped for a system TTS engine: symbols become words or pauses. */
+    fun normalizeForSpeech(text: String): String {
+        var s = text
+        s = s.replace("Wi-Fi", "WiFi", ignoreCase = true)
+            .replace("DSH", "D S H")
+            .replace(Regex("(?<![A-Za-z])AI(?![A-Za-z])"), "A I")
+            .replace(Regex("(?<![A-Za-z])OK(?![A-Za-z])", RegexOption.IGNORE_CASE), "O K")
+            .replace("...", "。").replace("…", "。")
+            .replace(Regex("[：:]"), "，")
+            .replace(Regex("[（(\\[【]"), "，")
+            .replace(Regex("[）)\\]】]"), "，")
+            .replace("/", "，")
+            .replace("+", "加").replace("=", "等于")
+            .replace(Regex("([。！？!?；;，,])\\1+"), "$1")
+            .replace(Regex("，([。！？!?；;])"), "$1")
+            .replace(Regex("(?<=[\\u4e00-\\u9fff])(?=[A-Za-z0-9])"), " ")
+            .replace(Regex("(?<=[A-Za-z0-9])(?=[\\u4e00-\\u9fff])"), " ")
+            .replace(Regex("\\s+"), " ")
+            .replace(" ，", "，").replace(" 。", "。")
+            .trim().trim('，')
+        return s
+    }
+
+    /** Breath-sized chunks: long sentences split at commas before the engine rushes them. */
+    fun speechChunks(text: String): List<String> {
+        val out = mutableListOf<String>()
+        for (sentence in sentences(normalizeForSpeech(text))) {
+            var rest = sentence
+            while (rest.length > 32) {
+                val cut = rest.take(33).lastIndexOfAny(charArrayOf('，', '、', '；', ';', ' '))
+                if (cut < 12) break
+                out += rest.substring(0, cut + 1).trim()
+                rest = rest.substring(cut + 1).trim()
+            }
+            if (rest.isNotBlank()) out += rest
+        }
+        return out
+    }
+
+    /** Slightly slower and warmer than the engine default, lifted for questions. */
+    fun prosodyFor(chunk: String): SpeechProsody {
+        val trimmed = chunk.trim()
+        val pause = when {
+            trimmed.endsWith("？") || trimmed.endsWith("?") -> 220L
+            trimmed.endsWith("！") || trimmed.endsWith("!") -> 200L
+            trimmed.endsWith("。") -> 180L
+            trimmed.endsWith("；") || trimmed.endsWith(";") -> 140L
+            trimmed.endsWith("，") || trimmed.endsWith(",") || trimmed.endsWith("、") -> 90L
+            else -> 120L
+        }
+        return when {
+            trimmed.endsWith("？") || trimmed.endsWith("?") -> SpeechProsody(0.95f, 1.04f, pause)
+            trimmed.endsWith("！") || trimmed.endsWith("!") -> SpeechProsody(0.97f, 1.02f, pause)
+            trimmed.length <= 8 -> SpeechProsody(0.98f, 1.0f, pause)
+            trimmed.length >= 28 -> SpeechProsody(0.92f, 0.98f, pause)
+            else -> SpeechProsody(0.94f, 0.98f, pause)
+        }
+    }
+
     // ---- Call island (灵动岛) ----
 
     /** Mic RMS at/above this counts as the user talking (speech RMS runs ~0.05–0.3, room noise far below). */

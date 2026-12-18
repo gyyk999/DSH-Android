@@ -103,4 +103,35 @@ class VoiceCallTextTest {
         assertFalse(VoiceCallText.isEcho("停", "已经打开了微信"))
         assertFalse(VoiceCallText.isEcho("打开抖音", "已经打开了微信"))
     }
+
+    @Test fun voiceScorePrefersQualityThenOffline() {
+        // Very-high network voice beats high offline; equal quality stays offline.
+        val networkVeryHigh = VoiceCallText.voiceScore("zh-cn-x-network", "zh-CN", 500, 300, true, false)
+        val offlineHigh = VoiceCallText.voiceScore("zh-cn-x-local", "zh-CN", 400, 100, false, false)
+        assertTrue(networkVeryHigh > offlineHigh)
+        val offlineVeryHigh = VoiceCallText.voiceScore("zh-cn-x-local", "zh-CN", 500, 100, false, false)
+        assertTrue(offlineVeryHigh > networkVeryHigh)
+        val notInstalled = VoiceCallText.voiceScore("zh-cn-x-neural", "zh-CN", 500, 100, false, true)
+        assertTrue(notInstalled < offlineHigh)
+    }
+
+    @Test fun speechChunksNormalizeAndBreathe() {
+        assertEquals("DSH 已经打开 WiFi 了。", VoiceCallText.normalizeForSpeech("DSH已经打开Wi-Fi了。")
+            .replace("D S H", "DSH"))
+        val chunks = VoiceCallText.speechChunks("已经打开网易云了，正在播放第一首歌，声音也调好了。你还要听别的吗？")
+        assertTrue(chunks.size >= 2)
+        assertTrue(chunks.all { it.length <= 33 })
+        assertTrue(chunks.last().endsWith("？"))
+        assertEquals(listOf("出错了，请看屏幕。"), VoiceCallText.speechChunks("出错了，请看屏幕。"))
+    }
+
+    @Test fun prosodyFollowsPunctuation() {
+        val question = VoiceCallText.prosodyFor("还要继续吗？")
+        val statement = VoiceCallText.prosodyFor("已经打开了，正在播放第一首歌，声音也调好了。")
+        val comma = VoiceCallText.prosodyFor("已经打开了，")
+        assertTrue(question.pitch > statement.pitch)
+        assertTrue(question.pauseAfterMs > comma.pauseAfterMs)
+        assertTrue(statement.rate < 1.0f)
+        assertTrue(VoiceCallText.prosodyFor("好了。").rate > statement.rate)
+    }
 }
