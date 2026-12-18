@@ -823,7 +823,13 @@ class SessionStore @Inject constructor(
         val deferred = CompletableDeferred<ApprovalOutcome>()
         approvals[key] = deferred
         val outcome = awaitCard(sessionId, PendingApproval(key, sessionId, tool, callId, p.s("reason"), args, risk, risk != Risk.dangerous), key, approvals, deferred) {
-            if (!AppVisibility.isForeground) announceWaiting(sessionId, context.getString(R.string.notif_approval_title), context.getString(R.string.notif_approval_text, tool))
+            // Screen-control approval: pop straight back to the conversation.
+            // Non-screen approval: island/notification only, never yank back.
+            if (isScreenControl(sessionId, tool)) {
+                if (!isViewed(sessionId) || !AppVisibility.isForeground) bringToConversation(sessionId)
+            } else if (!AppVisibility.isForeground) {
+                announceWaiting(sessionId, context.getString(R.string.notif_approval_title), context.getString(R.string.notif_approval_text, tool))
+            }
         }
         android.util.Log.i(TAG, "approval $tool answered $outcome; preset now ${flowOf(sessionId).value.preset.id}")
         return when (outcome) {
@@ -922,7 +928,11 @@ class SessionStore @Inject constructor(
         val deferred = CompletableDeferred<Boolean>()
         permissions[key] = deferred
         return awaitCard(owner, PendingPermission(key, owner, toolName, permissionIdFor(what), what), key, permissions, deferred) {
-            if (!AppVisibility.isForeground) announceWaiting(owner, context.getString(R.string.perm_card_strip), what)
+            if (isScreenControl(owner, toolName)) {
+                if (!isViewed(owner) || !AppVisibility.isForeground) bringToConversation(owner)
+            } else if (!AppVisibility.isForeground) {
+                announceWaiting(owner, context.getString(R.string.perm_card_strip), what)
+            }
         }
     }
 
@@ -986,6 +996,27 @@ class SessionStore @Inject constructor(
         mutate(rootOf(sessionId)) { if (waiting && !it.running) it else it.copy(waitingForUnlock = waiting) }
     }
 
+    /** Pull the user straight back to [sessionId]'s conversation. */
+    private fun bringToConversation(sessionId: String) {
+        runCatching {
+            context.startActivity(
+                Intent(context, io.github.jackwener.dsh.MainActivity::class.java)
+                    .putExtra(io.github.jackwener.dsh.MainActivity.EXTRA_SESSION, sessionId)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP))
+        }.onFailure { android.util.Log.w(TAG, "return to conversation failed", it) }
+    }
+
+    /** Whether this turn has touched the screen, or [tool] itself does. */
+    private fun isScreenControl(sessionId: String, tool: String?): Boolean {
+        if (tool in ReturnToConversation.SCREEN_CONTROL_TOOLS) return true
+        val events = flowOf(sessionId).value.events
+        val start = events.indexOfLast { it.type == "turn/start" }
+        return events.drop(start + 1).any {
+            it.type == "tool/call" && it.data.s("name") in ReturnToConversation.SCREEN_CONTROL_TOOLS
+        }
+    }
+
     private suspend fun onTurnFinished(sessionId: String) {
         if (waitForNetwork(sessionId)) return
         val live = flowOf(sessionId).value
@@ -1015,13 +1046,7 @@ class SessionStore @Inject constructor(
             failed = lastTurn.status == TurnStatus.Failed || lastTurn.status == TurnStatus.MaxTokens,
         )
         if (shouldReturn && (!isViewed(sessionId) || !AppVisibility.isForeground)) {
-            runCatching {
-                context.startActivity(
-                    Intent(context, io.github.jackwener.dsh.MainActivity::class.java)
-                        .putExtra(io.github.jackwener.dsh.MainActivity.EXTRA_SESSION, sessionId)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                            Intent.FLAG_ACTIVITY_SINGLE_TOP))
-            }.onFailure { android.util.Log.w(TAG, "return to conversation failed", it) }
+            bringToConversation(sessionId)
         }
         if (!AppVisibility.isForeground) {
             val last = Projector.conversation(live.events, running = false).turns.lastOrNull()
