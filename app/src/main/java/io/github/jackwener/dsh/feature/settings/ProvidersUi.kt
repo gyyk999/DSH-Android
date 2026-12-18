@@ -162,7 +162,10 @@ fun DefaultModelCard(vm: SettingsViewModel) {
     val s by vm.settings.collectAsStateWithLifecycle()
     val choice = s.choice
     SettingsGroupTitle(stringResource(R.string.set_default_model))
-    val enabled = s.providers.filter { it.enabled && it.preset != "workbuddy" }
+    // WorkBuddy included: its synced roster is already only the models ticked
+    // 展示 on the WorkBuddy page, and they are verified, so picking one here
+    // switches the default at once (no connection probe).
+    val enabled = s.providers.filter { it.enabled }
     // A long list gets a search field (model id, display name, provider); the selected model stays listed.
     val searchable = ModelSearch.shown(DEEPSEEK_MODELS.size + enabled.sumOf { it.models.size })
     var query by remember { mutableStateOf("") }
