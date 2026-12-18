@@ -66,16 +66,16 @@ class VoiceInput internal constructor(private val context: Context, private val 
     fun start() {
         cancel()
         draft = composer.text
-        val service = serviceRecognizer()
+        val services = serviceRecognizers()
         val canOnDevice = Build.VERSION.SDK_INT >= 31 && runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(context) }.getOrDefault(false)
-        if (!canOnDevice && service == null) {
+        if (!canOnDevice && services.isEmpty()) {
             // No in-app recognizer: a recognizer activity needs no microphone permission of ours.
             if (launchActivity(recognizeIntent())) dispatch(VoiceEvent.Start) else dispatch(VoiceEvent.Start).also { dispatch(VoiceEvent.Error(VoiceError.NoRecognizer)) }
             return
         }
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) { requestPermission(); return }
         dispatch(VoiceEvent.Start)
-        listen(onDevice = canOnDevice, service)
+        listen(onDevice = canOnDevice, services, 0)
     }
 
     /** Stops taking audio: the recognizer then delivers the final result (nothing heard yet: just cancels). */
@@ -103,19 +103,20 @@ class VoiceInput internal constructor(private val context: Context, private val 
 
     internal fun release() { cancel(); destroyRecognizer() }
 
-    private fun listen(onDevice: Boolean, service: ComponentName?) {
+    private fun listen(onDevice: Boolean, services: List<ComponentName>, index: Int) {
         destroyRecognizer()
         this.onDevice = onDevice
+        val service = services.getOrNull(index)
         val r = runCatching {
             if (onDevice && Build.VERSION.SDK_INT >= 31) SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
             else SpeechRecognizer.createSpeechRecognizer(context, service)
-        }.getOrNull() ?: return dispatch(VoiceEvent.Error(VoiceError.NoRecognizer))
+        }.getOrNull() ?: return fallback(services, index, SpeechRecognizer.ERROR_CLIENT)
         recognizer = r
-        r.setRecognitionListener(Listener(r, service))
+        r.setRecognitionListener(Listener(r, services, index))
         runCatching { r.startListening(recognizeIntent()) }.onFailure { dispatch(VoiceEvent.Error(VoiceError.Other)) }
     }
 
-    private inner class Listener(private val r: SpeechRecognizer, private val service: ComponentName?) : RecognitionListener {
+    private inner class Listener(private val r: SpeechRecognizer, private val services: List<ComponentName>, private val index: Int) : RecognitionListener {
         private val current get() = recognizer === r
         override fun onReadyForSpeech(params: Bundle?) { if (current) dispatch(VoiceEvent.Ready) }
         override fun onBeginningOfSpeech() {}
@@ -128,10 +129,28 @@ class VoiceInput internal constructor(private val context: Context, private val 
         override fun onError(error: Int) {
             if (!current) return
             val heard = (state as? VoiceState.Listening)?.text.orEmpty()
-            // The on-device model may lack the language (or fail outright): retry once with the service recognizer.
-            if (onDevice && heard.isEmpty() && service != null && error != SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) return listen(onDevice = false, service)
+            // Nothing heard yet and the recognizer itself refused (its own
+            // permission/audio/client failure, common with OEM services even
+            // when RECORD_AUDIO is granted to us): walk the fallback chain
+            // instead of blaming the microphone permission.
+            if (heard.isEmpty() && error in FALLBACK_ERRORS) return fallback(services, index, error)
+            if (onDevice && heard.isEmpty() && services.isNotEmpty()) return listen(onDevice = false, services, 0)
             dispatch(VoiceEvent.Error(VoiceMachine.errorOf(error)))
         }
+    }
+
+    /** Next recognizer in line, then the RECOGNIZE_SPEECH activity, then the error itself. */
+    private fun fallback(services: List<ComponentName>, index: Int, error: Int) {
+        if (onDevice && services.isNotEmpty()) return listen(onDevice = false, services, 0)
+        if (index + 1 < services.size) return listen(onDevice = false, services, index + 1)
+        destroyRecognizer()
+        if (launchActivity(recognizeIntent())) return
+        // Our own permission really is missing: ask again rather than erroring.
+        if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            cancel(); requestPermission(); return
+        }
+        dispatch(VoiceEvent.Error(VoiceMachine.errorOf(error)))
     }
 
     private fun best(b: Bundle?) = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
@@ -181,20 +200,25 @@ class VoiceInput internal constructor(private val context: Context, private val 
         .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
         .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
 
-    /** The system default recognition service unless it is our own stub, else a known good one, else any. */
-    private fun serviceRecognizer(): ComponentName? {
+    /** Recognition services in try-order: system default (unless our own stub), known good ones, then the rest. */
+    private fun serviceRecognizers(): List<ComponentName> {
         val pm = context.packageManager
         val all = runCatching { pm.queryIntentServices(Intent(RecognitionService.SERVICE_INTERFACE), 0) }.getOrDefault(emptyList())
-            .map { ComponentName(it.serviceInfo.packageName, it.serviceInfo.name) }.filter { it.packageName != context.packageName }
-        if (all.isEmpty()) return null
+            .map { ComponentName(it.serviceInfo.packageName, it.serviceInfo.name) }.distinct().filter { it.packageName != context.packageName }
+        if (all.isEmpty()) return emptyList()
         val default = runCatching { Settings.Secure.getString(context.contentResolver, "voice_recognition_service") }.getOrNull()
             ?.let(ComponentName::unflattenFromString)
-        return all.firstOrNull { it == default } ?: PREFERRED.firstNotNullOfOrNull { p -> all.firstOrNull { it.packageName == p } } ?: all.first()
+        val ranked = listOfNotNull(all.firstOrNull { it == default }) +
+            PREFERRED.flatMap { p -> all.filter { it.packageName == p } }
+        return (ranked + all).distinct()
     }
 
     companion object {
         private const val TICK_MS = 50L
         private const val ERROR_SHOWN_MS = 4000L
+        private val FALLBACK_ERRORS = setOf(
+            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS, SpeechRecognizer.ERROR_AUDIO,
+            SpeechRecognizer.ERROR_CLIENT, SpeechRecognizer.ERROR_RECOGNIZER_BUSY)
         private val PREFERRED = listOf("com.google.android.googlequicksearchbox", "com.google.android.tts", "com.google.android.as")
     }
 }

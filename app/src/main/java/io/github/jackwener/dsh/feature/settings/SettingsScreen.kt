@@ -788,11 +788,32 @@ private fun WorkBuddySection(vm: SettingsViewModel) {
                                 if (amount % 1.0 == 0.0) amount.toLong().toString() else "%.2f".format(amount)) + "）"
                         }
                         Text(stringResource(R.string.wb_credits_expiry, expiryText), style = DshType.body, color = Dsh.colors.labelPrimary)
-                        // The plugin/account API exposes no today-consumed
-                        // figure (check-in todayCredit is credit earned, not
-                        // spent), so this stays 暂无 until it does.
-                        Text(stringResource(R.string.wb_credits_today_used, stringResource(R.string.wb_none)),
-                            style = DshType.body, color = Dsh.colors.labelPrimary)
+                        // No today-consumed field in the API, so track it
+                        // locally: remember today's first balance, and every
+                        // later drop adds to today's used total (a rise is
+                        // check-in/top-up, not negative spending). Resets
+                        // when the date changes.
+                        if (total != null) {
+                            val usedToday = remember(total, region, name) {
+                                val prefs = context.getSharedPreferences("workbuddy_credits", android.content.Context.MODE_PRIVATE)
+                                val key = region + "_" + name
+                                val today = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.getDefault())
+                                    .format(java.util.Date())
+                                var used = 0.0
+                                if (prefs.getString(key + "_date", null) == today) {
+                                    val last = prefs.getString(key + "_last", null)?.toDoubleOrNull() ?: total
+                                    used = (prefs.getString(key + "_used", null)?.toDoubleOrNull() ?: 0.0) +
+                                        (last - total).coerceAtLeast(0.0)
+                                }
+                                prefs.edit().putString(key + "_date", today)
+                                    .putString(key + "_last", total.toString())
+                                    .putString(key + "_used", used.toString()).apply()
+                                used
+                            }
+                            Text(stringResource(R.string.wb_credits_today_used,
+                                if (usedToday % 1.0 == 0.0) usedToday.toLong().toString() else "%.2f".format(usedToday)),
+                                style = DshType.body, color = Dsh.colors.labelPrimary)
+                        }
                     }
                     val checkin = obj(doc?.get("checkin"))
                     val checked = str(checkin, "todayCheckedIn") == "true"

@@ -379,6 +379,9 @@ fun DMenu(
 @Composable
 fun AnchoredMenu(
     expanded: Boolean, onDismiss: () -> Unit,
+    // Fixed, content-sized width: MenuItem fills its row, so a min/max range
+    // always stretched to the max (280 dp) however short the labels were.
+    width: Dp = 200.dp,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     if (!expanded) return
@@ -398,7 +401,7 @@ fun AnchoredMenu(
     Popup(popupPositionProvider = provider, onDismissRequest = onDismiss,
         properties = PopupProperties(focusable = false)) {
         Column(
-            Modifier.widthIn(min = 200.dp, max = 280.dp)
+            Modifier.width(width)
                 .shadow(8.dp, Radius.lg).clip(Radius.lg)
                 .background(if (c.isDark) Color(0xFF303136) else Color(0xFFF8F9FA))
                 .border(Hairline, c.borderL2, Radius.lg)

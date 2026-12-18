@@ -99,7 +99,7 @@ fun ModeChip(
             }
             if (!locked) Chevron(Modifier.padding(start = 2.dp), size = 12.dp)
         }
-        AnchoredMenu(open, { dismissAt = android.os.SystemClock.uptimeMillis(); onOpen(false) }) {
+        AnchoredMenu(open, { dismissAt = android.os.SystemClock.uptimeMillis(); onOpen(false) }, width = 208.dp) {
             MenuSectionTitle(stringResource(R.string.mode_menu_title))
             if (locked) {
                 MenuItem(label, { onOpen(false) }, ModeUi.icon(mode), selected = true)

@@ -351,7 +351,7 @@ fun Composer(
                     } }, CircleShape), contentAlignment = Alignment.Center) {
                     DIcon(R.drawable.dsw_plus_outline, size = 14.dp, tint = c.labelPrimary, contentDescription = stringResource(R.string.plus_hint))
                 }
-                AnchoredMenu(plusOpen || slashOpen, { plusDismissAt = android.os.SystemClock.uptimeMillis(); plusOpen = false; slashOpen = false; if (state.text == "/") state.text = "" }) {
+                AnchoredMenu(plusOpen || slashOpen, { plusDismissAt = android.os.SystemClock.uptimeMillis(); plusOpen = false; slashOpen = false; if (state.text == "/") state.text = "" }, width = 168.dp) {
                     val close = { plusOpen = false; slashOpen = false; if (state.text == "/") state.text = "" }
                     MenuSectionTitle(stringResource(R.string.menu_add))
                     MenuItem(stringResource(R.string.menu_image), { close(); pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, R.drawable.dsw_fullscreen_outline)
@@ -367,7 +367,7 @@ fun Composer(
                     } },
                     description = stringResource(R.string.permission_chip_desc, stringResource(PresetUi.label(preset))),
                     tint = if (full) c.warnLabel else c.labelSecondary, background = if (full) c.warnTertiary else Color.Transparent)
-                AnchoredMenu(presetOpen, { presetDismissAt = android.os.SystemClock.uptimeMillis(); presetOpen = false }) {
+                AnchoredMenu(presetOpen, { presetDismissAt = android.os.SystemClock.uptimeMillis(); presetOpen = false }, width = 200.dp) {
                     PermissionPreset.entries.forEach { p ->
                         MenuItem(stringResource(PresetUi.label(p)), {
                             presetOpen = false

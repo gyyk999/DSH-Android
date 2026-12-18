@@ -78,7 +78,16 @@ fun VoiceStrip(voice: VoiceInput, onKeyboard: () -> Unit) {
         is VoiceState.Failed -> Text(stringResource(errorText(s.error)), Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp).clip(Radius.sm)
             .pressable({
                 when (s.error) {
-                    VoiceError.Permission -> runCatching { context.startActivity(PermissionCatalog.appDetails(context)) }
+                    // Still askable: tapping re-asks in place. Permanently
+                    // denied (no rationale): only Settings can undo it.
+                    VoiceError.Permission -> {
+                        val activity = generateSequence(context) { (it as? android.content.ContextWrapper)?.baseContext }
+                            .filterIsInstance<android.app.Activity>().firstOrNull()
+                        val askable = activity != null && androidx.core.app.ActivityCompat
+                            .shouldShowRequestPermissionRationale(activity, android.Manifest.permission.RECORD_AUDIO)
+                        if (askable) voice.start()
+                        else runCatching { context.startActivity(PermissionCatalog.appDetails(context)) }
+                    }
                     VoiceError.NoRecognizer, VoiceError.Language -> { voice.cancel(); onKeyboard() }
                     else -> voice.start()
                 }
