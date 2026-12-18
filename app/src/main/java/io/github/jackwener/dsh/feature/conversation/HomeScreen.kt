@@ -67,6 +67,16 @@ fun HomeScreen(vm: HomeViewModel, onSettings: (String?) -> Unit, onAutomation: (
     val c = Dsh.colors
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+    // Opening the sidebar drops the composer keyboard and focus; otherwise
+    // the IME stays up over the drawer and the field keeps the cursor.
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    LaunchedEffect(drawer.targetValue) {
+        if (drawer.targetValue == DrawerValue.Open) {
+            keyboard?.hide()
+            focusManager.clearFocus()
+        }
+    }
     val sessions by vm.sessions.collectAsStateWithLifecycle()
     val status by vm.rowStatus.collectAsStateWithLifecycle()
     val currentId by vm.currentId.collectAsStateWithLifecycle()
