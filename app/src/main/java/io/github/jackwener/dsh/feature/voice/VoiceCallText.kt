@@ -189,15 +189,31 @@ object VoiceCallText {
         val paras = md.trim().split(Regex("""\n\s*\n"""), limit = 2)
         if (paras.size == 2) {
             val oralClean = cleanForSpeech(paras[0])
-            val oralCap = (170 * detailScale).toInt().coerceIn(70, 260)
+            val oralCap = (230 * detailScale).toInt().coerceIn(150, 340)
             if (oralClean.length in 4..oralCap && !paras[0].contains("```") && META_LEADS.none { oralClean.startsWith(it) }) {
                 val oralParts = sentences(oralClean).map { colloquial(it) }
                     .filter { it.any { c -> c.isLetterOrDigit() } }
                 val bodyParts = sentences(cleanForSpeech(paras[1])).map { colloquial(it) }
                     .filter { it.any { c -> c.isLetterOrDigit() } }
                 if (oralParts.isNotEmpty() && bodyParts.isNotEmpty()) {
+                    // Oral lead too thin (model wrote only a name/title for a
+                    // substantive answer): top it up with the body's key
+                    // sentences so the spoken version is a real 3-5 sentence
+                    // summary, not "峰哥通常是指峰哥亡命天涯" and done.
+                    // Simple operations (short body) stay one sentence.
+                    val topped = oralParts.toMutableList()
+                    val bodyLen = bodyParts.sumOf { it.length }
+                    if (bodyLen > 120 && (topped.size < 3 || topped.sumOf { it.length } < 60)) {
+                        for (part in bodyParts) {
+                            if (topped.size >= 4 || topped.sumOf { it.length } >= 130) break
+                            if (part in topped || part.length > 90) continue
+                            if (META_LEADS.any { part.startsWith(it) }) continue
+                            if (part.contains("http") || part.startsWith("来源")) continue
+                            topped += part
+                        }
+                    }
                     val riskLine = bodyParts.firstOrNull { part -> RISK_WORDS.any { part.contains(it) } }
-                    val spokenParts = oralParts + listOfNotNull(riskLine?.takeIf { it !in oralParts })
+                    val spokenParts = topped + listOfNotNull(riskLine?.takeIf { it !in topped })
                     var spoken = spokenParts.joinToString("")
                     if (!spoken.endsWith("。") && !spoken.endsWith("！") && !spoken.endsWith("？")) spoken += "。"
                     return SpokenPlan(numbersForSpeech(spoken), bodyParts.filter { it !in spokenParts })
@@ -240,15 +256,15 @@ object VoiceCallText {
         val budget = when {
             risky -> 240
             clean.length <= 110 -> Int.MAX_VALUE
-            clean.length <= 260 -> (170 * detailScale).toInt().coerceIn(80, 260)
-            else -> (150 * detailScale).toInt().coerceIn(70, 240)
+            clean.length <= 260 -> (210 * detailScale).toInt().coerceIn(140, 320)
+            else -> (200 * detailScale).toInt().coerceIn(130, 300)
         }
         val kept = mutableListOf<String>()
         var used = 0
         for (part in parts) {
             if (kept.isNotEmpty() && used + part.length > budget) break
             kept += part; used += part.length
-            if (clean.length > 260 && kept.size >= 4) break
+            if (clean.length > 260 && kept.size >= 5) break
         }
         // A closing question is the turn hand-back; keep it even past budget.
         val last = parts.last()
@@ -267,7 +283,7 @@ object VoiceCallText {
 
     /** Adaptive detail: barge-in shortens, 继续 lengthens, bounded. */
     fun adaptDetail(scale: Float, signal: Int): Float =
-        (scale + signal * 0.15f).coerceIn(0.55f, 1.5f)
+        (scale + signal * 0.12f).coerceIn(0.85f, 1.5f)
 
     /** Next resumable batch for "继续" (or everything for "念全文"). */
     fun continuationBatch(remaining: List<String>, full: Boolean): SpokenPlan {

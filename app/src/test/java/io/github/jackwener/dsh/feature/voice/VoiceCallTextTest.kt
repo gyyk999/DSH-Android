@@ -230,8 +230,18 @@ class VoiceCallTextTest {
         assertTrue(plan.remaining.isNotEmpty())
         assertTrue(VoiceCallText.adaptDetail(1f, -1) < 1f)
         assertTrue(VoiceCallText.adaptDetail(1f, 1) > 1f)
-        assertEquals(0.55f, VoiceCallText.adaptDetail(0.55f, -1))
+        assertEquals(0.85f, VoiceCallText.adaptDetail(0.85f, -1))
         assertEquals(1.5f, VoiceCallText.adaptDetail(1.5f, 1))
+        // Thin oral lead on a substantive answer is topped up to a summary.
+        val thin = VoiceCallText.spokenPlan(
+            "峰哥通常是指峰哥亡命天涯。\n\n" +
+            "峰哥通常指自媒体博主峰哥亡命天涯，本名周丽峰，宁夏人。" +
+            "他以纪实旅行和拍摄底层人物纪录片为主要内容。" +
+            "他因拍摄深圳三和大神系列走红，目前在多个平台拥有超过一百八十万粉丝。" +
+            "他的经历还包括早年在巨人网络做 Java 后台开发，后来创业做广告。")
+        assertTrue(thin.spoken.contains("周丽峰"))
+        assertTrue(thin.spoken.contains("三和大神"))
+        assertTrue(thin.spoken.length > 60)
     }
 
     @Test fun micConditionerKillsRumbleKeepsSpeech() {

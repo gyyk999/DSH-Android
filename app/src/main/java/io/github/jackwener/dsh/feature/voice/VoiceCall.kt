@@ -271,7 +271,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
     private var focusRequest: AudioFocusRequest? = null
     /** Adaptive spoken detail (barge-in shortens, 继续 lengthens), persisted. */
     private var detailScale: Float = appContext.getSharedPreferences("voice_call", Context.MODE_PRIVATE)
-        .getFloat("detail_scale", 1f)
+        .getFloat("detail_scale", 1.15f).coerceAtLeast(0.85f)
     private fun adapt(signal: Int) {
         detailScale = VoiceCallText.adaptDetail(detailScale, signal)
         appContext.getSharedPreferences("voice_call", Context.MODE_PRIVATE)
@@ -520,9 +520,13 @@ class VoiceCallController private constructor(private val appContext: Context) {
 
     companion object {
         private const val VOICE_STYLE_SUFFIX =
-            "\n（语音通话中，双通道回复：第一段是口头版，只写要念出来的话，一到三句口语短句，" +
-            "先说结果；空一行后第二段起是屏幕完整版，细节都放那里。简单操作口头版一句就行，如“续上了。”；" +
-            "查人查事口头版念结论要点。数字写口语读法，如七点零级、二零二六年十二月十九日；不用书面套话。）"
+            "\n（语音通话中，双通道回复：第一段是口头版，只写要念出来的话；空一行后第二段起是屏幕完整版，" +
+            "细节、列表、来源链接都放那里。口头版不是标题、不能只报个名字就结束，要用三到五句把事情简要概括清楚：" +
+            "查人说清是谁、做什么、为什么出名或关键数据；查事说清结论、原因和影响；先说结果，再补关键信息。" +
+            "语气正式收紧、但念出来顺口，不要书面套话，也不要太随意。例如查峰哥，口头版应念：“峰哥通常指自媒体博主" +
+            "峰哥亡命天涯，本名周丽峰。他以纪实旅行和拍摄底层人物纪录片为主要内容，因拍摄深圳三和大神系列走红，" +
+            "目前在多个平台拥有超过一百八十万粉丝。”只有简单操作才一句，如“续上了。”" +
+            "数字写口语读法，如七点零级、二零二六年十二月十九日、一百八十万。）"
         /** Island refresh cadence: wave frames while speaking, near-free signature checks otherwise. */
         private const val ISLAND_TICK_MS = 280L
         @Volatile private var instance: VoiceCallController? = null
