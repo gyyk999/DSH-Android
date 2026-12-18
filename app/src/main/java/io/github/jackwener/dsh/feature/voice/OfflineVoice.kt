@@ -188,6 +188,7 @@ object OfflineVoice {
             }.getOrNull()
             rec.startRecording(); onReady()
             val buf = ShortArray(800) // 50 ms: partials and endpoint land sooner
+            val conditioner = VoiceCallText.MicConditioner()
             var stream = recognizer.createStream()
             var lastText = ""
             var speechFrames = 0 // Silero VAD frames that heard real speech in this utterance
@@ -196,7 +197,9 @@ object OfflineVoice {
                 while (!stopped) {
                     val n = rec.read(buf, 0, buf.size)
                     if (n <= 0) continue
-                    val samples = FloatArray(n) { buf[it] / 32768f }
+                    // High-pass + gate + soft limit: rumble/static down,
+                    // soft speech and barge-in untouched (no AGC pumping).
+                    val samples = conditioner.process(FloatArray(n) { buf[it] / 32768f })
                     val level = sqrt(samples.map { it * it }.average()).toFloat().coerceIn(0f, 1f)
                     onLevel(level); if (level > peakLevel) peakLevel = level
                     vad.acceptWaveform(samples)

@@ -157,23 +157,42 @@ object VoiceCallText {
         return s
     }
 
+    /** One spoken batch plus what was left for "继续/展开" to resume. */
+    data class SpokenPlan(val spoken: String, val remaining: List<String>)
+
+    /** Utterances that mean "keep reading what you skipped", not a new instruction. */
+    private val CONTINUE_WORDS = setOf(
+        "继续", "继续说", "接着说", "往下说", "展开", "展开讲", "详细讲", "详细说说",
+        "念全文", "继续念", "读全文", "说下去", "然后呢",
+    )
+    fun isContinueCommand(text: String): Boolean = normalize(text) in CONTINUE_WORDS
+    /** "念全文/详细讲" reads everything left; plain "继续" reads the next batch. */
+    fun wantsFullRead(text: String): Boolean =
+        normalize(text) in setOf("念全文", "读全文", "详细讲", "详细说说", "展开讲")
+
+    private val RISK_WORDS = listOf("出错", "失败", "风险", "需要确认", "请确认", "删除", "支付", "金额", "警告", "注意")
+
     /**
-     * What the call actually says for one assistant message, Skydive-style:
-     * the action/screen is the reply, voice only confirms the result and asks
-     * the next thing if there is one. One or two short spoken sentences in
-     * plain words; the full written reply stays on screen. Meta-leads
-     * ("以下是…"), formal scaffolding ("已为您…", "您") and long asides are
-     * dropped or reworded instead of read aloud like a document.
+     * What the call actually says for one assistant message, layered by
+     * content instead of a hard two-sentence/90-char cut (which itself
+     * sounded robotic): short answers are read whole; lists report the
+     * total plus the first items; long reports lead with the conclusion
+     * and structure, details stay on screen; errors/risks/approvals are
+     * never summarised away. Whatever is skipped stays resumable via
+     * [SpokenPlan.remaining] ("继续" reads the next batch).
      */
-    fun spokenReply(md: String): String {
+    fun spokenPlan(md: String): SpokenPlan {
+        // Lists: total + first three items, each item trimmed to its point.
+        val items = md.lines().mapNotNull { line ->
+            Regex("^\\s*(?:[-*+]|\\d+[.、)])\\s+(.+)$").find(line)?.groupValues?.get(1)
+        }.map { colloquial(cleanForSpeech(it)).trimEnd('。') }
+            .filter { it.any { c -> c.isLetterOrDigit() } }
         var clean = cleanForSpeech(md)
-        if (clean.isBlank()) return ""
+        if (clean.isBlank()) return SpokenPlan("", emptyList())
         // Paired surrogates only: the unpaired class also matched fullwidth
         // commas, which silently ate every breath pause in the reply.
         clean = clean.replace(Regex("[\\uD83C-\\uDBFF][\\uDC00-\\uDFFF]|[\\u2600-\\u27BF\\uFE0F]"), "")
-            .replace("→", "到").replace("~", "到").replace("％", "百分之")
-            .replace(Regex("(\\d+(?:\\.\\d+)?)%"), "百分之$1")
-            // Long parenthetical asides are for reading, not listening.
+            .replace("→", "到").replace("~", "到")
             .replace(Regex("[（(][^）)]{13,}[）)]"), "")
             .replace(Regex("\\s+"), " ").trim()
         val parts = sentences(clean)
@@ -181,36 +200,63 @@ object VoiceCallText {
             .map { colloquial(it) }
             .filter { it.any { c -> c.isLetterOrDigit() } }
             .filterNot { it.contains("希望这能帮到你") || it.contains("希望对你有帮助") }
-        if (parts.isEmpty()) return ""
-        val kept = mutableListOf(parts[0])
-        // A short second sentence earns its place when it is the question or
-        // the result; a second explanation sentence does not.
-        if (parts.size > 1) {
-            val second = parts[1]
-            val secondIsPoint = second.endsWith("？") || second.endsWith("?") ||
-                (parts.size == 2 && second.length <= 24)
-            if (secondIsPoint && kept[0].length + second.length <= SPOKEN_MAX) kept += second
+        if (parts.isEmpty()) return SpokenPlan("", emptyList())
+        val risky = RISK_WORDS.any { clean.contains(it) }
+        if (items.size >= 3 && !risky) {
+            val head = parts.firstOrNull { p -> items.none { p.startsWith(it.take(8)) } }
+            val shown = items.take(3).map { if (it.length > 26) it.take(26).trimEnd('，', '、') else it }
+            val spoken = buildString {
+                if (head != null && head.length <= 40) append(head)
+                append("一共${chineseNumber(items.size.toLong())}项。")
+                shown.forEachIndexed { i, item -> append("第${chineseNumber((i + 1).toLong())}，$item。") }
+                append("要继续听，还是选一个？")
+            }
+            return SpokenPlan(numbersForSpeech(spoken), items.drop(3).map { "$it。" })
         }
+        // Budget by type: risky content is read nearly whole; a medium
+        // answer gets ~30 s; a long report gets conclusion + key points.
+        val budget = when {
+            risky -> 240
+            clean.length <= 110 -> Int.MAX_VALUE
+            clean.length <= 260 -> 170
+            else -> 150
+        }
+        val kept = mutableListOf<String>()
+        var used = 0
+        for (part in parts) {
+            if (kept.isNotEmpty() && used + part.length > budget) break
+            kept += part; used += part.length
+            if (clean.length > 260 && kept.size >= 4) break
+        }
+        // A closing question is the turn hand-back; keep it even past budget.
+        val last = parts.last()
+        if ((last.endsWith("？") || last.endsWith("?")) && last !in kept && last.length <= 40) kept += last
+        val remaining = parts.filter { it !in kept }
         var spoken = kept.joinToString("")
-        val dropped = parts.size > kept.size
-        if (spoken.length > SPOKEN_MAX) {
-            val head = spoken.take(SPOKEN_MAX)
-            val cut = head.lastIndexOfAny(charArrayOf('，', '、', '；', ';', '。'))
-            spoken = (if (cut >= 24) head.substring(0, cut) else head).trimEnd('，', '、', '；', ';') + "。"
-            return spoken + "剩下的看屏幕。"
-        }
         if (!spoken.endsWith("。") && !spoken.endsWith("！") && !spoken.endsWith("？") &&
             !spoken.endsWith("!") && !spoken.endsWith("?")) spoken += "。"
-        // Only point at the screen when real content was left behind, and
-        // never after a question the user is meant to answer.
-        if (dropped && clean.length > 110 && !spoken.endsWith("？") && !spoken.endsWith("?")) {
-            spoken += "剩下的看屏幕。"
+        if (remaining.isNotEmpty() && !spoken.endsWith("？") && !spoken.endsWith("?")) {
+            spoken += if (clean.length > 260) "细节在屏幕上，要我展开哪一点？" else "剩下的在屏幕上，说继续我接着念。"
         }
-        return spoken
+        return SpokenPlan(numbersForSpeech(spoken), remaining)
     }
 
-    /** Two short spoken sentences at most; past that the user has stopped listening. */
-    const val SPOKEN_MAX = 72
+    fun spokenReply(md: String): String = spokenPlan(md).spoken
+
+    /** Next resumable batch for "继续" (or everything for "念全文"). */
+    fun continuationBatch(remaining: List<String>, full: Boolean): SpokenPlan {
+        if (remaining.isEmpty()) return SpokenPlan("", emptyList())
+        if (full) return SpokenPlan(numbersForSpeech(remaining.joinToString("")), emptyList())
+        val kept = mutableListOf<String>(); var used = 0
+        for (part in remaining) {
+            if (kept.isNotEmpty() && (used + part.length > 150 || kept.size >= 3)) break
+            kept += part; used += part.length
+        }
+        val rest = remaining.drop(kept.size)
+        var spoken = kept.joinToString("")
+        if (rest.isNotEmpty() && !spoken.endsWith("？")) spoken += "还要继续吗？"
+        return SpokenPlan(numbersForSpeech(spoken), rest)
+    }
 
     /** Fillers / ASR hallucinations that must never become a command. */
     private val NOISE = setOf(
@@ -249,10 +295,9 @@ object VoiceCallText {
     data class SpeechProsody(val rate: Float, val pitch: Float, val pauseAfterMs: Long)
 
     /**
-     * Score an installed Chinese voice. Quality dominates, so a very-high
-     * network voice beats a merely high offline one; at equal quality the
-     * offline voice wins (no mid-call stall). Not-installed voices are
-     * effectively excluded.
+     * Score an installed Chinese voice. Offline wins unless a network voice
+     * is far better: network voices compress, jitter and can stall mid-call,
+     * which reads as static. Not-installed voices are effectively excluded.
      */
     fun voiceScore(
         name: String,
@@ -268,21 +313,108 @@ object VoiceCallText {
         else if (tag.startsWith("zh")) score += 200
         val lowerName = name.lowercase()
         if (listOf("neural", "natural", "premium", "high", "enhanced").any { it in lowerName }) score += 300
-        if (networkRequired) score -= 150
+        if (networkRequired) score -= 1200
         if (notInstalled) score -= 10_000
         score -= (latency / 10).coerceIn(0, 100)
         return score
     }
 
+
+    // ---- Number reading: deterministic text normalisation before TTS ----
+    // System TTS guesses digits badly (7.0级, 2026-12-19), so numbers are
+    // rewritten as the words a person would say, structure first.
+
+    private val DIGITS = "零一二三四五六七八九"
+    private fun digitByDigit(n: String): String = n.map { DIGITS[it - '0'] }.joinToString("")
+
+    /** Chinese numeral for a non-negative integer (十/百/千/万/亿), e.g. 101 -> 一百零一. */
+    fun chineseNumber(value: Long): String {
+        if (value == 0L) return "零"
+        if (value < 0) return "负" + chineseNumber(-value)
+        val small = listOf("", "十", "百", "千")
+        val big = listOf("", "万", "亿", "万亿")
+        var rest = value; var section = 0; var out = ""; var pendingZero = false
+        while (rest > 0) {
+            val sec = (rest % 10000).toInt(); rest /= 10000
+            if (sec == 0) { if (out.isNotEmpty()) pendingZero = true; section++; continue }
+            var secStr = ""; var zero = false
+            for (i in 3 downTo 0) {
+                val d = sec / intArrayOf(1, 10, 100, 1000)[i] % 10
+                if (d == 0) { zero = true; continue }
+                if (zero && secStr.isNotEmpty()) secStr += "零"
+                zero = false
+                // 一十 reads as 十 at the head of a section (十一点, not 一十一点).
+                if (!(d == 1 && i == 1 && secStr.isEmpty())) secStr += DIGITS[d]
+                secStr += small[i]
+            }
+            if (pendingZero && out.isNotEmpty()) secStr += "零"
+            pendingZero = false
+            out = secStr + big[section] + out
+            section++
+        }
+        return out
+    }
+
+    private fun decimalWords(intPart: String, fracPart: String): String =
+        chineseNumber(intPart.toLong()) + "点" + digitByDigit(fracPart)
+
+    /** Rewrite digits as spoken Chinese: dates, times, decimals, percents, quantities. */
+    fun numbersForSpeech(text: String): String {
+        var s = text
+        // Date first, or 2026-12-19 becomes 二千零二十六减十二减十九.
+        s = Regex("(\\d{4})[-/](\\d{1,2})[-/](\\d{1,2})").replace(s) { m ->
+            digitByDigit(m.groupValues[1]) + "年" + chineseNumber(m.groupValues[2].toLong()) +
+                "月" + chineseNumber(m.groupValues[3].toLong()) + "日"
+        }
+        s = Regex("(\\d{1,2})月(\\d{1,2})日").replace(s) { m ->
+            chineseNumber(m.groupValues[1].toLong()) + "月" + chineseNumber(m.groupValues[2].toLong()) + "日"
+        }
+        // Time: 14:30 -> 十四点三十分, 14:05 -> 十四点零五分, 14:00 -> 十四点整.
+        s = Regex("(?<!\\d)(\\d{1,2}):(\\d{2})(?::(\\d{2}))?(?!\\d)").replace(s) { m ->
+            val h = chineseNumber(m.groupValues[1].toLong()); val min = m.groupValues[2].toInt()
+            val base = when {
+                min == 0 -> h + "点整"
+                min < 10 -> h + "点零" + DIGITS[min] + "分"
+                else -> h + "点" + chineseNumber(min.toLong()) + "分"
+            }
+            if (m.groupValues[3].isEmpty()) base
+            else base + chineseNumber(m.groupValues[3].toLong()) + "秒"
+        }
+        // Percent before plain decimals: 82.5% -> 百分之八十二点五.
+        s = Regex("(\\d+)(?:\\.(\\d+))?\\s*[%％]").replace(s) { m ->
+            "百分之" + if (m.groupValues[2].isEmpty()) chineseNumber(m.groupValues[1].toLong())
+            else decimalWords(m.groupValues[1], m.groupValues[2])
+        }
+        // Year reads digit by digit: 2026年 -> 二零二六年.
+        s = Regex("(?<!\\d)(\\d{4})年").replace(s) { digitByDigit(it.groupValues[1]) + "年" }
+        // Decimal, but not versions (v0.3.11 stays for the engine to spell).
+        s = Regex("(?<![\\d.])(\\d+)\\.(\\d+)(?!\\.\\d)").replace(s) { m ->
+            decimalWords(m.groupValues[1], m.groupValues[2])
+        }
+        // Ranges: 3-5 -> 三到五 (dates already consumed above).
+        s = Regex("(\\d+)\\s*[-~～]\\s*(\\d+)").replace(s) { m ->
+            chineseNumber(m.groupValues[1].toLong()) + "到" + chineseNumber(m.groupValues[2].toLong())
+        }
+        // Long digit strings (phone/order numbers) read digit by digit.
+        s = Regex("\\d{7,}").replace(s) { digitByDigit(it.value) }
+        // Plain quantities; 二 before a measure word is 两 (两个, 两天).
+        s = Regex("\\d+").replace(s) { m ->
+            val v = m.value.toLong()
+            val next = s.getOrNull(m.range.last + 1)
+            if (v == 2L && next != null && next in "个位次数首条张台部件种天年月日分秒倍人") "两"
+            else chineseNumber(v)
+        }
+        return s
+    }
+
     /** Text shaped for a TTS engine: symbols become words or pauses. */
     fun normalizeForSpeech(text: String): String {
-        var s = text
+        var s = numbersForSpeech(text)
         s = s.replace("Wi-Fi", "WiFi", ignoreCase = true)
             .replace("DSH", "D S H")
             .replace(Regex("(?<![A-Za-z])AI(?![A-Za-z])"), "A I")
             .replace(Regex("(?<![A-Za-z])OK(?![A-Za-z])", RegexOption.IGNORE_CASE), "O K")
             .replace("...", "。").replace("…", "。")
-            .replace(Regex("(\\d):(\\d)"), "$1点$2")
             .replace(Regex("[：:]"), "，")
             .replace(Regex("[（(\\[【]"), "，")
             .replace(Regex("[）)\\]】]"), "，")
@@ -301,8 +433,13 @@ object VoiceCallText {
     /** Words a breath can start on when a long clause has no punctuation to cut at. */
     private val BREATH_STARTERS = listOf(
         "然后", "但是", "不过", "所以", "因为", "如果", "已经", "正在", "现在",
-        "可以", "需要", "还要", "接着", "另外", "把", "让",
+        "可以", "需要", "还要", "接着", "另外", "同时", "而且", "于是", "结果",
+        "其实", "比如", "特别是", "尤其是", "目前", "之后", "以前", "这样",
     )
+
+    /** A breath must not end on a glue word or start on a measure word. */
+    private val NO_BREAK_AFTER = "的了不没把被和与或在是就也都还更最很将让给对从向到为以于之而"
+    private val NO_BREAK_BEFORE = "个级元年月日分秒倍次首条张台部件种位人"
 
     /**
      * Breath-sized chunks for streaming TTS: each chunk is one short phrase
@@ -316,7 +453,10 @@ object VoiceCallText {
         for (sentence in sentences(normalizeForSpeech(text))) {
             var rest = sentence.trim()
             while (rest.length > CHUNK_MAX) {
-                val window = rest.take(CHUNK_MAX + 1)
+                // A tail just over one breath splits near the middle instead
+                // of leaving a three-character stutter at the end.
+                val limit = if (rest.length <= CHUNK_MAX + 12) (rest.length + 1) / 2 + 4 else CHUNK_MAX
+                val window = rest.take(limit + 1)
                 var cut = window.lastIndexOfAny(charArrayOf('，', '、', '；', ';', ' '))
                 if (cut < 10) {
                     // No clause mark in reach: cut before a breath-starter word
@@ -325,18 +465,23 @@ object VoiceCallText {
                     var best = -1
                     for (word in BREATH_STARTERS) {
                         var at = rest.indexOf(word, 10)
-                        while (at in 10..CHUNK_MAX) {
-                            if (best < 0 || kotlin.math.abs(at - 18) < kotlin.math.abs(best - 18)) best = at
+                        while (at in 10..limit) {
+                            if (best < 0 || kotlin.math.abs(at - limit) < kotlin.math.abs(best - limit)) best = at
                             at = rest.indexOf(word, at + 1)
                         }
                     }
                     cut = if (best > 0) best - 1 else {
-                        var hard = CHUNK_MAX
+                        var hard = limit
                         while (hard > 12 && rest[hard - 1].isLetterOrDigit() && rest[hard].isLetterOrDigit() &&
                             (rest[hard - 1].code < 128 || rest[hard].code < 128)) hard--
                         hard - 1
                     }
                 }
+                // Never strand a glue word at the end of a breath or a
+                // measure word at the start of the next (数字+单位, 的+名词).
+                while (cut > 10 && cut + 1 < rest.length &&
+                    (rest[cut] in NO_BREAK_AFTER || rest[cut + 1] in NO_BREAK_BEFORE) &&
+                    rest[cut] !in "，。、；") cut--
                 raw += rest.substring(0, cut + 1).trim()
                 rest = rest.substring(cut + 1).trim()
             }
@@ -361,25 +506,57 @@ object VoiceCallText {
     }
 
     /** One breath: long enough to sound like speech, short enough to stream. */
-    const val CHUNK_MAX = 24
+    const val CHUNK_MAX = 22
 
-    /** Slightly slower and warmer than the engine default, lifted for questions. */
+    /** Near-natural rate/pitch, pauses graded by punctuation and sentence end. */
     fun prosodyFor(chunk: String): SpeechProsody {
         val trimmed = chunk.trim()
         val pause = when {
-            trimmed.endsWith("？") || trimmed.endsWith("?") -> 220L
-            trimmed.endsWith("！") || trimmed.endsWith("!") -> 200L
-            trimmed.endsWith("。") -> 180L
-            trimmed.endsWith("；") || trimmed.endsWith(";") -> 140L
-            trimmed.endsWith("，") || trimmed.endsWith(",") || trimmed.endsWith("、") -> 90L
-            else -> 120L
+            trimmed.endsWith("？") || trimmed.endsWith("?") -> 280L
+            trimmed.endsWith("！") || trimmed.endsWith("!") -> 240L
+            trimmed.endsWith("。") -> 220L
+            trimmed.endsWith("；") || trimmed.endsWith(";") -> 160L
+            trimmed.endsWith("，") || trimmed.endsWith(",") -> 110L
+            trimmed.endsWith("、") -> 80L
+            else -> 130L
         }
         return when {
-            trimmed.endsWith("？") || trimmed.endsWith("?") -> SpeechProsody(0.95f, 1.04f, pause)
-            trimmed.endsWith("！") || trimmed.endsWith("!") -> SpeechProsody(0.97f, 1.02f, pause)
-            trimmed.length <= 8 -> SpeechProsody(0.98f, 1.0f, pause)
-            trimmed.length >= 28 -> SpeechProsody(0.92f, 0.98f, pause)
-            else -> SpeechProsody(0.94f, 0.98f, pause)
+            trimmed.endsWith("？") || trimmed.endsWith("?") -> SpeechProsody(0.97f, 1.03f, pause)
+            trimmed.endsWith("！") || trimmed.endsWith("!") -> SpeechProsody(0.98f, 1.01f, pause)
+            trimmed.length <= 8 -> SpeechProsody(0.99f, 1.0f, pause)
+            trimmed.length >= 26 -> SpeechProsody(0.94f, 1.0f, pause)
+            else -> SpeechProsody(0.96f, 1.0f, pause)
+        }
+    }
+
+    /**
+     * Mic conditioning for the call: 80 Hz high-pass kills rumble/DC hum,
+     * a conservative gate attenuates only near-silence frames (soft speech
+     * and barge-in pass untouched), soft limiting stops plosive clipping.
+     * No AGC: it pumps room noise up between words.
+     */
+    class MicConditioner {
+        private var prevIn = 0f
+        private var prevOut = 0f
+        fun process(samples: FloatArray): FloatArray {
+            // One-pole high-pass, fc=80 Hz at 16 kHz: alpha ~= 0.97.
+            val out = FloatArray(samples.size)
+            var energy = 0.0
+            for (i in samples.indices) {
+                val x = samples[i]
+                val y = 0.97f * (prevOut + x - prevIn)
+                prevIn = x; prevOut = y
+                out[i] = y; energy += y * y
+            }
+            val rms = kotlin.math.sqrt(energy / maxOf(1, samples.size)).toFloat()
+            val gate = if (rms < 0.006f) 0.3f else 1f
+            for (i in out.indices) {
+                var v = out[i] * gate
+                if (v > 0.9f) v = 0.9f + (v - 0.9f) * 0.2f
+                if (v < -0.9f) v = -0.9f + (v + 0.9f) * 0.2f
+                out[i] = v.coerceIn(-1f, 1f)
+            }
+            return out
         }
     }
 

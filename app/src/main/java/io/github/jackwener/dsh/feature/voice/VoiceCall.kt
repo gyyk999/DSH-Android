@@ -70,12 +70,11 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 
 /**
- * Edge Xiaoxiao neural TTS first (the voice Evan picked), streamed in
- * breath-sized chunks with explicit pauses; the tuned system voice is the
- * fallback when Edge cannot be reached. One short spoken reply at a time:
- * a new reply replaces queued speech, a new user turn flushes it at once.
- * Edge failure before any sound falls back; failure after speech started
- * does not repeat the reply in the other voice.
+ * System-voice speaker, tuned: best installed Chinese voice (offline
+ * preferred), breath chunks queued with QUEUE_ADD plus silent pause
+ * utterances -- never QUEUE_FLUSH per chunk, whose restarts clicked and
+ * broke the breath (the static Evan heard). Volume 0.92 avoids clipping.
+ * One reply at a time: a new reply or user turn replaces queued speech.
  */
 private class Speaker(context: Context, private val scope: CoroutineScope) {
     var speaking by mutableStateOf(false)
@@ -83,32 +82,26 @@ private class Speaker(context: Context, private val scope: CoroutineScope) {
     /** Chunk actually playing now, for echo checks. */
     var currentText: String = ""
         private set
-    /** Only true once Edge has failed AND the fallback has no Chinese voice. */
     var chineseMissing by mutableStateOf(false)
         private set
-    private var systemReady = false
-    private var systemChineseMissing = false
-    /** System-fallback chunks waiting their turn. */
-    private val pending = ArrayDeque<String>()
-    /** Everything queued or playing, oldest first; echo checks run against all of it. */
+    private var ready = false
+    private var generation = 0
+    private var seq = 0
+    /** Utterance id -> chunk text (pause utterances map to ""). */
+    private val queued = mutableMapOf<String, String>()
     private var queuedTextsState: List<String> = emptyList()
     val queuedTexts: List<String> get() = queuedTextsState
-    private var seq = 0
-    private var generation = 0
-    private var currentId: String? = null
-    private var pauseJob: Job? = null
-    private var edgeJob: Job? = null
-    private var edgeSession: EdgeTtsSession? = null
+    /** Chunks waiting for the engine to come up. */
+    private var waiting: List<String> = emptyList()
+
     private val tts: TextToSpeech = TextToSpeech(context.applicationContext) { status ->
         scope.launch {
             if (status != TextToSpeech.SUCCESS) {
-                systemChineseMissing = true
-                if (pending.isNotEmpty()) { pending.clear(); finishSpeech() }
-                return@launch
+                chineseMissing = true; waiting = emptyList(); finishSpeech(); return@launch
             }
             val r = tts.setLanguage(Locale.SIMPLIFIED_CHINESE)
-            systemChineseMissing = r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED
-            if (systemChineseMissing) tts.language = Locale.getDefault()
+            chineseMissing = r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED
+            if (chineseMissing) tts.language = Locale.getDefault()
             runCatching {
                 tts.voices?.filter { it.locale.language == "zh" }
                     ?.maxByOrNull { voice ->
@@ -129,146 +122,104 @@ private class Speaker(context: Context, private val scope: CoroutineScope) {
                     .setUsage(AudioAttributes.USAGE_ASSISTANT)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
             }
-            systemReady = true
-            speakNextSystem(generation)
+            ready = true
+            if (waiting.isNotEmpty()) { val w = waiting; waiting = emptyList(); enqueue(w) }
         }
     }
 
     init {
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(id: String?) { scope.launch {
-                if (id == currentId) speaking = true
+                val text = queued[id] ?: return@launch
+                if (text.isNotEmpty()) { currentText = text; speaking = true }
             } }
-            override fun onDone(id: String?) { scope.launch { onChunkDone(id) } }
-            @Deprecated("deprecated") override fun onError(id: String?) { scope.launch { onChunkDone(id) } }
-            override fun onError(id: String?, code: Int) { scope.launch { onChunkDone(id) } }
+            override fun onDone(id: String?) { scope.launch { onUtteranceDone(id) } }
+            @Deprecated("deprecated") override fun onError(id: String?) { scope.launch { onUtteranceDone(id) } }
+            override fun onError(id: String?, code: Int) { scope.launch { onUtteranceDone(id) } }
         })
     }
 
-    /** Speak one assistant reply, short spoken form; stale speech is dropped first. */
-    fun speakReply(text: String) {
-        val spoken = VoiceCallText.spokenReply(text)
-        if (spoken.isBlank()) return
-        speakChunks(VoiceCallText.speechChunks(spoken))
+    private fun onUtteranceDone(id: String?) {
+        if (id == null || queued.remove(id) == null) return
+        if (queued.isEmpty()) finishSpeech()
+    }
+
+    private fun finishSpeech() {
+        speaking = false; currentText = ""; queuedTextsState = emptyList()
+    }
+
+    /** Speak one assistant reply in layered spoken form; returns what was skipped (resumable). */
+    fun speakReply(text: String): List<String> {
+        val plan = VoiceCallText.spokenPlan(text)
+        if (plan.spoken.isBlank()) return emptyList()
+        speakChunks(VoiceCallText.speechChunks(plan.spoken))
+        return plan.remaining
+    }
+
+    /** Speak already-shaped text (announcements, continuation batches). */
+    fun speakText(text: String) {
+        if (text.isBlank()) return
+        speakChunks(VoiceCallText.speechChunks(text))
     }
 
     /** Short announcement (approval, error): replaces queued speech, never queues behind it. */
-    fun announce(text: String) {
-        speakChunks(VoiceCallText.speechChunks(text))
-    }
+    fun announce(text: String) = speakText(text)
 
     private fun speakChunks(chunks: List<String>) {
         if (chunks.isEmpty()) return
         stop()
-        val gen = generation
         queuedTextsState = chunks
         currentText = chunks.first()
         speaking = true
-        // One chunk per line: EdgeTtsProtocol turns lines into breath pauses,
-        // and audio streams back while later chunks are still synthesising.
-        val session = EdgeTtsSession(chunks.joinToString("\n"))
-        edgeSession = session
-        edgeJob = scope.launch {
-            try {
-                session.run { if (gen == generation) chineseMissing = false }
-                if (gen == generation) finishSpeech()
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: EdgeTtsException) {
-                if (gen != generation) return@launch
-                if (e.playedAudio) finishSpeech() else fallbackToSystem(chunks, gen)
-            } catch (t: Throwable) {
-                if (gen == generation) fallbackToSystem(chunks, gen)
-            } finally {
-                if (gen == generation) {
-                    edgeSession = null
-                    edgeJob = null
+        if (!ready) {
+            waiting = chunks
+            val gen = generation
+            scope.launch {
+                delay(READY_TIMEOUT_MS)
+                if (gen == generation && !ready && waiting.isNotEmpty()) {
+                    waiting = emptyList(); finishSpeech()
+                }
+            }
+            return
+        }
+        enqueue(chunks)
+    }
+
+    private fun enqueue(chunks: List<String>) {
+        chunks.forEachIndexed { index, chunk ->
+            val prosody = VoiceCallText.prosodyFor(chunk)
+            tts.setSpeechRate(prosody.rate)
+            tts.setPitch(prosody.pitch)
+            val id = "vc${seq++}"
+            queued[id] = chunk
+            val params = android.os.Bundle().apply {
+                putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 0.92f)
+            }
+            if (tts.speak(chunk, TextToSpeech.QUEUE_ADD, params, id) == TextToSpeech.ERROR) {
+                queued.remove(id)
+            }
+            if (index < chunks.lastIndex && prosody.pauseAfterMs > 0) {
+                val pauseId = "vc${seq++}"
+                queued[pauseId] = ""
+                if (tts.playSilentUtterance(prosody.pauseAfterMs, TextToSpeech.QUEUE_ADD, pauseId) == TextToSpeech.ERROR) {
+                    queued.remove(pauseId)
                 }
             }
         }
-    }
-
-    private fun fallbackToSystem(chunks: List<String>, gen: Int) {
-        if (gen != generation) return
-        chineseMissing = systemChineseMissing
-        edgeSession = null
-        edgeJob = null
-        pending.addAll(chunks)
-        speaking = true
-        speakNextSystem(gen)
-        // If the system voice never becomes ready, do not leave the call
-        // stuck in 朗读中 forever.
-        scope.launch {
-            delay(SYSTEM_READY_TIMEOUT_MS)
-            if (gen == generation && !systemReady && pending.isNotEmpty()) {
-                pending.clear()
-                finishSpeech()
-            }
-        }
-    }
-
-    private fun finishSpeech() {
-        speaking = false
-        currentText = ""
-        queuedTextsState = emptyList()
-        edgeSession = null
-        edgeJob = null
-    }
-
-    private fun speakNextSystem(gen: Int) {
-        if (gen != generation || !systemReady || currentId != null) return
-        val chunk = pending.removeFirstOrNull() ?: run {
-            if (edgeJob?.isActive != true) finishSpeech()
-            return
-        }
-        val prosody = VoiceCallText.prosodyFor(chunk)
-        tts.setSpeechRate(prosody.rate)
-        tts.setPitch(prosody.pitch)
-        val id = "vc${seq++}"
-        currentId = id
-        currentText = chunk
-        speaking = true
-        val params = android.os.Bundle().apply {
-            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
-        }
-        if (tts.speak(chunk, TextToSpeech.QUEUE_FLUSH, params, id) == TextToSpeech.ERROR) {
-            currentId = null
-            currentText = ""
-            speakNextSystem(gen)
-        }
-    }
-
-    private fun onChunkDone(id: String?) {
-        if (id == null || id != currentId) return
-        val finished = currentText
-        currentId = null
-        currentText = ""
-        if (pending.isEmpty()) {
-            if (edgeJob?.isActive != true) finishSpeech()
-            return
-        }
-        val gen = generation
-        val pause = VoiceCallText.prosodyFor(finished).pauseAfterMs
-        pauseJob = scope.launch {
-            delay(pause)
-            speakNextSystem(gen)
-        }
+        if (queued.isEmpty()) finishSpeech()
     }
 
     fun stop() {
         generation++
-        edgeSession?.stop(); edgeSession = null
-        edgeJob?.cancel(); edgeJob = null
-        pauseJob?.cancel(); pauseJob = null
-        pending.clear(); currentId = null; currentText = ""
-        queuedTextsState = emptyList(); speaking = false
+        waiting = emptyList(); queued.clear()
+        queuedTextsState = emptyList(); currentText = ""; speaking = false
         runCatching { tts.stop() }
     }
 
     fun shutdown() { stop(); runCatching { tts.shutdown() } }
 
     private companion object {
-        const val SYSTEM_READY_TIMEOUT_MS = 3_000L
+        const val READY_TIMEOUT_MS = 3_000L
     }
 }
 
@@ -310,6 +261,8 @@ class VoiceCallController private constructor(private val appContext: Context) {
     private var jobs = mutableListOf<Job>()
     private var baselineSeq = Long.MAX_VALUE
     private var announcedApproval: String? = null
+    /** Reply parts not read aloud yet; "继续" resumes them. */
+    private var spokenRemaining: List<String> = emptyList()
     private var lastUtteranceAt = 0L
     private var lastUtterance = ""
     private var callStartedAt = 0L
@@ -380,7 +333,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
 
     /** Typed send in this conversation while the call is up: stop reading the old reply at once. */
     fun onTypedSend(id: String?) {
-        if (active && id != null && id == sessionId) speaker?.stop()
+        if (active && id != null && id == sessionId) { speaker?.stop(); spokenRemaining = emptyList() }
     }
 
     fun end() {
@@ -453,10 +406,10 @@ class VoiceCallController private constructor(private val appContext: Context) {
                         // A new user turn -- typed in the composer or spoken -- ends
                         // whatever the previous reply was still saying. This is the
                         // typed-path half of the sync fix; voice barges in on partial.
-                        "user/message" -> speaker?.stop()
+                        "user/message" -> { speaker?.stop(); spokenRemaining = emptyList() }
                         "assistant/message" -> {
                             val text = textOf(e.data.o("message")?.get("content"))
-                            if (text.isNotBlank()) { lastReply = text; speaker?.speakReply(text) }
+                            if (text.isNotBlank()) { lastReply = text; spokenRemaining = speaker?.speakReply(text).orEmpty() }
                         }
                         "app/error" -> speaker?.announce("出错了，请看屏幕。")
                     }
@@ -504,10 +457,22 @@ class VoiceCallController private constructor(private val appContext: Context) {
             note = "先在屏幕上确认那张卡片，确认完再说话"
             return
         }
+        // "继续/展开/念全文" resumes the skipped part of the last reply
+        // instead of becoming a new model turn.
+        if (spokenRemaining.isNotEmpty() && VoiceCallText.isContinueCommand(text) && !live.running) {
+            lastHeard = text; note = null
+            val batch = VoiceCallText.continuationBatch(spokenRemaining, VoiceCallText.wantsFullRead(text))
+            spokenRemaining = batch.remaining
+            speaker?.speakText(batch.spoken)
+            return
+        }
         lastHeard = text
         note = null
-        // Running: steer into the turn (插话改方向). Idle: a new turn.
-        vm.send(text, now = live.running)
+        spokenRemaining = emptyList()
+        // Oral generation: the model writes for the ear in voice turns --
+        // result first, short spoken sentences, structure before detail --
+        // instead of a written essay the TTS then has to chop up.
+        vm.send(text + VOICE_STYLE_SUFFIX, now = live.running)
     }
 
     private fun requestFocus() {
@@ -537,6 +502,9 @@ class VoiceCallController private constructor(private val appContext: Context) {
     }
 
     companion object {
+        private const val VOICE_STYLE_SUFFIX =
+            "\n（语音通话中：请用口语短句回复，先说结果再说别的；长内容先报结构、细节留在屏幕上；" +
+            "数字写成口语读法，如七点零级、二零二六年十二月十九日；不用书面套话和列表符号。）"
         /** Island refresh cadence: wave frames while speaking, near-free signature checks otherwise. */
         private const val ISLAND_TICK_MS = 280L
         @Volatile private var instance: VoiceCallController? = null
@@ -610,7 +578,7 @@ fun VoiceCallOverlay(call: VoiceCallController, live: SessionLive) {
         }
         if (call.ttsChineseMissing) {
             Spacer(Modifier.height(8.dp))
-            Text("Edge 语音没连上，系统也没有中文朗读语音包，回复可能读不出来（文字照常显示）。",
+            Text("系统没有中文朗读语音包，回复可能读不出来（文字照常显示）。",
                 style = DshType.xxs12, color = c.warnLabel, textAlign = TextAlign.Center)
         }
         if (!call.accessibilityOn()) {

@@ -74,12 +74,13 @@ class VoiceCallTextTest {
         // Filler opener dropped, point first.
         assertEquals("已经打开微信了。", VoiceCallText.spokenReply("好的，已经打开微信了。"))
         // Percent read as words, not symbols.
-        assertTrue(VoiceCallText.spokenReply("电量还剩 82%。").contains("百分之82"))
-        // Long essay -> first sentences + screen pointer, never the whole thing.
-        val long = (1..12).joinToString("") { "这是第${it}句比较长的说明文字用来凑长度。" }
-        val spoken = VoiceCallText.spokenReply(long)
-        assertTrue(spoken.length <= VoiceCallText.SPOKEN_MAX + 20)
-        assertTrue(spoken.endsWith("剩下的看屏幕。"))
+        assertTrue(VoiceCallText.spokenReply("电量还剩 82%。").contains("百分之八十二"))
+        // Long essay -> conclusion + key points + expand offer, resumable.
+        val long = (1..20).joinToString("") { "这是第${it}句比较长的说明文字用来凑长度。" }
+        val plan = VoiceCallText.spokenPlan(long)
+        assertTrue(plan.spoken.length < long.length)
+        assertTrue(plan.spoken.contains("展开"))
+        assertTrue(plan.remaining.isNotEmpty())
         assertTrue(VoiceCallText.spokenReply("```\ncode()\n```").contains("代码在屏幕上"))
     }
 
@@ -105,10 +106,10 @@ class VoiceCallTextTest {
     }
 
     @Test fun voiceScorePrefersQualityThenOffline() {
-        // Very-high network voice beats high offline; equal quality stays offline.
+        // Offline wins unless network is far better (network static/stalls).
         val networkVeryHigh = VoiceCallText.voiceScore("zh-cn-x-network", "zh-CN", 500, 300, true, false)
         val offlineHigh = VoiceCallText.voiceScore("zh-cn-x-local", "zh-CN", 400, 100, false, false)
-        assertTrue(networkVeryHigh > offlineHigh)
+        assertTrue(offlineHigh > networkVeryHigh)
         val offlineVeryHigh = VoiceCallText.voiceScore("zh-cn-x-local", "zh-CN", 500, 100, false, false)
         assertTrue(offlineVeryHigh > networkVeryHigh)
         val notInstalled = VoiceCallText.voiceScore("zh-cn-x-neural", "zh-CN", 500, 100, false, true)
@@ -143,9 +144,8 @@ class VoiceCallTextTest {
                 "好的，我已经为您打开了网易云音乐，正在播放您喜欢的歌曲。" +
                     "您可以随时告诉我是否需要切换下一首。"))
         // Meta-lead announcing the list below is not spoken.
-        assertEquals(
-            "歌已经停了。",
-            VoiceCallText.spokenReply("以下是处理结果：\n\n歌已经停了。\n\n- 已暂停播放\n- 已关闭悬浮窗"))
+        assertTrue(VoiceCallText.spokenReply(
+            "以下是处理结果：\n\n歌已经停了。\n\n- 已暂停播放\n- 已关闭悬浮窗").startsWith("歌已经停了。"))
         // Long aside in brackets is for reading.
         assertEquals(
             "已经调好了。",
@@ -178,5 +178,63 @@ class VoiceCallTextTest {
         val clause = VoiceCallText.speechChunks("已经打开网易云了，正在播放第一首歌，声音也调好了。你还要听别的吗？")
         assertTrue(clause.first().endsWith("，"))
         assertTrue(clause.last().endsWith("？"))
+    }
+
+    @Test fun numbersReadAsSpokenChinese() {
+        assertEquals("七点零级地震", VoiceCallText.numbersForSpeech("7.0级地震"))
+        assertEquals("二零二六年十二月十九日凌晨", VoiceCallText.numbersForSpeech("2026-12-19凌晨"))
+        assertEquals("十四点三十分", VoiceCallText.numbersForSpeech("14:30"))
+        assertEquals("十四点零五分", VoiceCallText.numbersForSpeech("14:05"))
+        assertEquals("十四点整", VoiceCallText.numbersForSpeech("14:00"))
+        assertEquals("百分之八十二", VoiceCallText.numbersForSpeech("82%"))
+        assertEquals("百分之八十二点五", VoiceCallText.numbersForSpeech("82.5%"))
+        assertEquals("二零二六年", VoiceCallText.numbersForSpeech("2026年"))
+        assertEquals("三个", VoiceCallText.numbersForSpeech("3个"))
+        assertEquals("两个", VoiceCallText.numbersForSpeech("2个"))
+        assertEquals("一百元", VoiceCallText.numbersForSpeech("100元"))
+        assertEquals("一百零一", VoiceCallText.chineseNumber(101))
+        assertEquals("十一", VoiceCallText.chineseNumber(11))
+        assertEquals("一万零一", VoiceCallText.chineseNumber(10001))
+        assertEquals("三到五天", VoiceCallText.numbersForSpeech("3-5天"))
+        // Versions stay spelled, not turned into decimals.
+        assertEquals("v0.3.11", VoiceCallText.numbersForSpeech("v0.3.11"))
+    }
+
+    @Test fun layeredSpokenReply() {
+        // Short answer read whole, no screen pointer.
+        val short = VoiceCallText.spokenPlan("已经打开了，正在播放。声音调好了。")
+        assertEquals("已经打开了，正在播放。声音调好了。", short.spoken)
+        assertTrue(short.remaining.isEmpty())
+        // List: total + first three + choice, rest resumable.
+        val list = VoiceCallText.spokenPlan("今天有这些安排：\n- 开会\n- 写报告\n- 健身\n- 买菜\n- 看书")
+        assertTrue(list.spoken.contains("一共五项"))
+        assertTrue(list.spoken.contains("开会"))
+        assertEquals(2, list.remaining.size)
+        val cont = VoiceCallText.continuationBatch(list.remaining, false)
+        assertTrue(cont.spoken.contains("买菜"))
+        // Risk content is not summarised away.
+        val risk = VoiceCallText.spokenPlan("删除失败了。文件还在原处，没有动过。需要确认后再重试一次。")
+        assertTrue(risk.spoken.contains("删除失败"))
+        assertTrue(risk.remaining.isEmpty())
+        assertTrue(VoiceCallText.isContinueCommand("继续"))
+        assertTrue(VoiceCallText.wantsFullRead("念全文"))
+        assertFalse(VoiceCallText.isContinueCommand("打开微信"))
+    }
+
+    @Test fun micConditionerKillsRumbleKeepsSpeech() {
+        val c = VoiceCallText.MicConditioner()
+        // DC offset / rumble decays away.
+        var out = FloatArray(0)
+        repeat(20) { out = c.process(FloatArray(800) { 0.2f }) }
+        assertTrue(out.max() < 0.02f)
+        // Speech-level signal passes through.
+        val c2 = VoiceCallText.MicConditioner()
+        val speech = FloatArray(800) { if (it % 2 == 0) 0.3f else -0.3f }
+        val passed = c2.process(speech)
+        assertTrue(passed.max() > 0.2f)
+        // Near-silence is gated down.
+        val c3 = VoiceCallText.MicConditioner()
+        val quiet = c3.process(FloatArray(800) { if (it % 2 == 0) 0.004f else -0.004f })
+        assertTrue(quiet.max() < 0.004f)
     }
 }

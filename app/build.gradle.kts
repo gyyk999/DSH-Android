@@ -133,7 +133,6 @@ dependencies {
     implementation(libs.shizuku.provider)
     implementation(libs.coil.compose)
     implementation(libs.markdown.m3)
-    implementation(libs.okhttp) // Edge TTS WebSocket (streaming Xiaoxiao voice)
     implementation("com.github.k2-fsa.sherpa-onnx:sherpa-onnx:v1.13.5") // offline voice, model downloads on first use
     testImplementation(libs.junit)
     // Back-stack tests: the real nav graph on a TestNavHostController (Robolectric for the Android framework bits).
