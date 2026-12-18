@@ -23,38 +23,36 @@ import kotlin.math.sqrt
 
 /**
  * Fully offline in-app speech recognition (2026-12-18): sherpa-onnx streaming
- * zipformer zh-14M + Silero VAD, AudioRecord 16 kHz mono. Xiaomi does
+ * zipformer bilingual zh-en + Silero VAD, AudioRecord 16 kHz mono. Xiaomi does
  * not expose a RecognitionService to third-party apps, so the system path
  * cannot work here; this never uploads audio and never shows system UI.
- * Model files (~26 MB int8) download once into filesDir/voice-model-zh14m, so the
+ * Model files (~199 MB int8) download once into filesDir/voice-model-bilingual, so the
  * APK does not grow. Recognition runs on the Android layer; text goes to the
  * composer (and from there to the engine as a normal message).
  */
 object OfflineVoice {
-    // zh-14M int8 (~26 MB total). The bilingual model used before was ~199 MB
-    // (encoder int8 alone 182 MB) from huggingface.co, unreachable/slow from
-    // mainland China, so first-use download died. Files are mirrored on our
-    // own GitHub release; gh-proxy (China-reachable, Range-capable) first,
-    // then GitHub direct, another proxy, then the HF original.
-    private const val GH = "https://github.com/gyyk999/DSH-Android/releases/download/voice-model-zh14m-v1/"
-    private const val HF = "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-zh-14M-2023-02-23/resolve/main/"
+    // Bilingual zh-en int8 (~199 MB total, encoder alone 182 MB): chosen for
+    // accuracy over the zh-14M small model. Files mirrored on our own GitHub
+    // release; gh-proxy (China-reachable, Range-capable) first, then GitHub
+    // direct, HuggingFace original, another proxy -- whichever is fastest.
+    private const val GH = "https://github.com/gyyk999/DSH-Android/releases/download/voice-model-bilingual-v1/"
+    private const val HF = "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20/resolve/main/"
     private data class ModelFile(val name: String, val size: Long, val sha256: String, val urls: List<String>)
     private fun mf(name: String, size: Long, sha: String) = ModelFile(name, size, sha,
-        listOf("https://gh-proxy.com/" + GH + name, GH + name, "https://ghproxy.net/" + GH + name, HF + name))
+        listOf("https://gh-proxy.com/" + GH + name, GH + name, HF + name, "https://ghproxy.net/" + GH + name))
     private val FILES = listOf(
-        mf("encoder-epoch-99-avg-1.int8.onnx", 21621684, "1c556ea57cec304e55ec4b72e52c1cc098bb01476ed7d90f3de939fe126487b1"),
-        mf("decoder-epoch-99-avg-1.int8.onnx", 1888682, "22f123bb8cba9b38974b3df18a3f45e7081f4985ebb2e075d9f21f618c468bbf"),
-        mf("joiner-epoch-99-avg-1.int8.onnx", 1795562, "a7cf9d82757bdcf786059454495a9ca95e4bd7347f72473fc08d794475c36169"),
-        mf("tokens.txt", 48697, "8b294db9045d6e5f94647f4c1eec1af4da143a75053c399611444b378ff966ac"),
+        mf("encoder-epoch-99-avg-1.int8.onnx", 181895032, "8fa764187a261844f859d7143ebaa563af5d10adfece4c18a8f414c88cba2a9b"),
+        mf("decoder-epoch-99-avg-1.onnx", 13876452, "2e3b5ec371f8899ee6acd829fd753ba45772df57a91bdf37cde3136354e7db7d"),
+        mf("joiner-epoch-99-avg-1.int8.onnx", 3228404, "1ed689c5ed19dbaa725d9d191bb4822b5f4855a39e1ffd28cbc1f340d25b2ee0"),
+        mf("tokens.txt", 56317, "a8e0e4ec53810e433789b54a5c0134a7eaa2ffca595a6334d54c00da858841d3"),
         ModelFile("silero_vad.onnx", 643854, "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6",
             listOf("https://gh-proxy.com/" + GH + "silero_vad.onnx", GH + "silero_vad.onnx",
-                "https://ghproxy.net/" + GH + "silero_vad.onnx",
-                "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx")),
+                "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx",
+                "https://ghproxy.net/" + GH + "silero_vad.onnx")),
     )
     private val TOTAL = FILES.sumOf { it.size }
-    // New dir: the old voice-model/ may hold partial bilingual-model files
-    // with colliding names; never mix them into this model.
-    fun dir(c: Context) = File(c.filesDir, "voice-model-zh14m").apply { mkdirs() }
+    // Own dir: never mix with the zh-14M small model or old partial files.
+    fun dir(c: Context) = File(c.filesDir, "voice-model-bilingual").apply { mkdirs() }
     fun ready(c: Context) = FILES.all { File(dir(c), it.name).length() == it.size }
 
     /**
@@ -171,7 +169,7 @@ object OfflineVoice {
         fun release() { stop() }
     }
 
-    // Resident model: creating OnlineRecognizer loads ~26 MB of ONNX graphs
+    // Resident model: creating OnlineRecognizer loads ~199 MB of ONNX graphs
     // (~1 s on device), so it must not be rebuilt/released per mic tap.
     @Volatile private var cached: Pair<OnlineRecognizer, Vad>? = null
 
@@ -186,7 +184,8 @@ object OfflineVoice {
     @Synchronized
     fun create(c: Context): Session {
         cached?.let { return Session(it.first, it.second) }
-        // Drop the old ~199 MB bilingual model's leftovers; never loaded again.
+        // Drop the zh-14M small model and old partial leftovers; never loaded again.
+        runCatching { File(c.filesDir, "voice-model-zh14m").deleteRecursively() }
         runCatching { File(c.filesDir, "voice-model").deleteRecursively() }
         val d = dir(c)
         val recognizer = OnlineRecognizer(null, OnlineRecognizerConfig(
@@ -194,9 +193,9 @@ object OfflineVoice {
             modelConfig = OnlineModelConfig(
                 transducer = OnlineTransducerModelConfig(
                     encoder = File(d, "encoder-epoch-99-avg-1.int8.onnx").path,
-                    decoder = File(d, "decoder-epoch-99-avg-1.int8.onnx").path,
+                    decoder = File(d, "decoder-epoch-99-avg-1.onnx").path,
                     joiner = File(d, "joiner-epoch-99-avg-1.int8.onnx").path),
-                tokens = File(d, "tokens.txt").path, numThreads = 2, provider = "cpu"),
+                tokens = File(d, "tokens.txt").path, numThreads = 4, provider = "cpu"),
             endpointConfig = EndpointConfig(
                 rule1 = EndpointRule(false, 2.4f, 0f), rule2 = EndpointRule(true, 1.2f, 0f), rule3 = EndpointRule(false, 0f, 20f)),
             enableEndpoint = true, decodingMethod = "greedy_search"))

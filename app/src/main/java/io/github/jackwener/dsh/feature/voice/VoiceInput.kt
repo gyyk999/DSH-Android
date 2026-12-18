@@ -90,7 +90,7 @@ class VoiceInput internal constructor(private val context: Context, private val 
         listen(onDevice = canOnDevice, services, 0)
     }
 
-    /** Offline sherpa-onnx in-app recognition; model (~70 MB) downloads once on first use. */
+    /** Offline sherpa-onnx in-app recognition; model (~199 MB) downloads once on first use. */
     private fun startOffline() {
         offlineJob = scope.launch(kotlinx.coroutines.Dispatchers.IO) {
             runCatching {
