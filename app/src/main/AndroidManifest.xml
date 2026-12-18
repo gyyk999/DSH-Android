@@ -270,7 +270,6 @@
         </service>
 
         <receiver android:name=".core.trigger.TriggerReceiver" android:exported="false" />
-        <receiver android:name=".core.session.LiveCancelReceiver" android:exported="false" />
         <receiver android:name=".core.session.LiveApprovalReceiver" android:exported="false" />
         <receiver android:name=".core.trigger.BootReceiver" android:exported="true">
             <intent-filter>

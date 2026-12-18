@@ -125,7 +125,8 @@ object Notifications {
      * The running turn as an Android 16 Live Update: a promoted ongoing notification the system
      * renders as a status-bar chip (HyperOS: its island) with the elapsed time counting up, plus a
      * pinned card. Title = the conversation, text = the current step, tap opens the conversation;
-     * [actions] is 取消 while it runs, or 允许一次 / 拒绝 while an approval waits. On older Android /
+     * [actions] is empty while it runs (no 取消: mis-taps), 允许一次 / 拒绝 while an approval waits.
+     * On older Android /
      * ROMs that do not promote it, this is a plain
      * ongoing notification. Re-posted (same tag+id) only when the step changes.
      */

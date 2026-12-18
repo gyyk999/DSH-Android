@@ -63,8 +63,7 @@ object SessionNotices {
                         .putExtra(LiveApprovalReceiver.EXTRA_KEY, approvalKey)
                         .putExtra(LiveApprovalReceiver.EXTRA_OUTCOME, outcome.name))
             }
-        } else listOf(context.getString(R.string.cancel) to broadcast("live-cancel:$sessionId",
-            Intent(context, LiveCancelReceiver::class.java).setData(Uri.fromParts("dsh-live-cancel", sessionId, null))))
+        } else emptyList() // No 取消 on the island: too easy to mis-tap; stopping stays in the app.
         Notifications.postLive(context, sessionId, title(context, null, liveTitle), step, startedAt, actions)
     }
 
