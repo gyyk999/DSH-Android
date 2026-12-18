@@ -1,6 +1,9 @@
 package io.github.jackwener.dsh.core.session
 
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import io.github.jackwener.dsh.R
 import io.github.jackwener.dsh.core.data.SessionEntity
 import io.github.jackwener.dsh.core.platform.NotificationText
@@ -42,6 +45,20 @@ object SessionNotices {
         Notifications.postSession(context, Notifications.CHANNEL_ATTENTION, owner, title(context, row, liveTitle), text, id)
         return true
     }
+
+    /**
+     * The running turn's Live Update (灵动岛): [step] is what it is doing now (or 等待确认 while a card
+     * blocks it), the chip counts up from [startedAt]. Caller (SessionStore) decides the session may
+     * show one and de-duplicates unchanged steps.
+     */
+    fun live(context: Context, sessionId: String, liveTitle: String, step: String, startedAt: Long) {
+        val cancel = PendingIntent.getBroadcast(context, "live-cancel:$sessionId".hashCode(),
+            Intent(context, LiveCancelReceiver::class.java).setData(Uri.fromParts("dsh-live-cancel", sessionId, null)),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        Notifications.postLive(context, sessionId, title(context, null, liveTitle), step, startedAt, cancel)
+    }
+
+    fun liveDone(context: Context, sessionId: String) = Notifications.cancelLive(context, sessionId)
 
     /** The conversation's title as the list shows it; the app name before it has one. */
     fun title(context: Context, row: SessionEntity?, liveTitle: String): String =

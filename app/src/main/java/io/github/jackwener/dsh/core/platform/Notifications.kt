@@ -37,6 +37,8 @@ object Notifications {
     const val ID_SESSION = 10
     const val ID_SESSION_TAKEOVER = 11
     const val ID_SESSION_UNLOCK = 12
+    /** The Live Update (promoted ongoing) slot while a turn runs; separate so finishing can replace it with [ID_SESSION]. */
+    const val ID_SESSION_LIVE = 13
 
     fun createChannels(context: Context) {
         val nm = context.getSystemService(NotificationManager::class.java)
@@ -114,6 +116,37 @@ object Notifications {
         NotificationManagerCompat.from(context).notify(sessionId, id, b.build())
         updateSessionsSummary(context)
     }
+
+    /**
+     * The running turn as an Android 16 Live Update: a promoted ongoing notification the system
+     * renders as a status-bar chip (HyperOS: its island) with the elapsed time counting up, plus a
+     * pinned card. Title = the conversation, text = the current step, tap opens the conversation,
+     * [cancel] stops the run. On older Android / ROMs that do not promote it, this is a plain
+     * ongoing notification. Re-posted (same tag+id) only when the step changes.
+     */
+    fun postLive(context: Context, sessionId: String, title: String, text: String, startedAt: Long, cancel: PendingIntent) {
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
+        val b = NotificationCompat.Builder(context, CHANNEL_TASKS)
+            .setSmallIcon(R.drawable.ic_stat_dsh)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.ProgressStyle().setProgressIndeterminate(true))
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setRequestPromotedOngoing(true)
+            .setWhen(startedAt)
+            .setUsesChronometer(true)
+            .setShowWhen(true)
+            .setContentIntent(openSession(context, sessionId))
+            .addAction(0, context.getString(R.string.cancel), cancel)
+        @Suppress("MissingPermission")
+        NotificationManagerCompat.from(context).notify(sessionId, ID_SESSION_LIVE, b.build())
+    }
+
+    /** The turn ended: the Live Update goes away (the finished-turn notification, if any, is [ID_SESSION]). */
+    fun cancelLive(context: Context, sessionId: String) =
+        NotificationManagerCompat.from(context).cancel(sessionId, ID_SESSION_LIVE)
 
     /** Removes [sessionId]'s notification in slot [id] (the user opened the conversation, or the wait is over). */
     fun cancelSession(context: Context, sessionId: String, id: Int = ID_SESSION) {

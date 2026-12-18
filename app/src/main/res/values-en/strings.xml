@@ -26,6 +26,9 @@
     <string name="notif_question_title">Waiting for your answer</string>
     <string name="notif_unlock_title">Unlock to continue</string>
     <string name="notif_unlock_text">The next step needs an unlocked screen. Unlock your phone and it will continue automatically.</string>
+    <string name="live_thinking">Thinking…</string>
+    <string name="live_step_tool">Running %1$s</string>
+    <string name="live_waiting_network">Waiting for network…</string>
     <string name="notif_rule_ran">Automation: %1$s</string>
     <string name="restricted_hint">Can\'t turn it on? Android blocks this for apps installed outside an app store. Open App info → ⋮ → “Allow restricted settings”, then try again.</string>
     <string name="new_session">New Session</string>

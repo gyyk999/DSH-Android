@@ -125,6 +125,8 @@ class SessionStore @Inject constructor(
      * engine but must not drive the sidebar, the floating ball or the "running" notification's tap.
      */
     private val ownedRoots = ConcurrentHashMap.newKeySet<String>()
+    /** Last Live Update posted per session (title|step|startedAt), so unchanged steps do not re-post. */
+    private val livePosted = ConcurrentHashMap<String, String>()
 
     /** Conversations deleted in this process: their ids are never prompted again (see [deleted]). */
     private val deletedIds = ConcurrentHashMap.newKeySet<String>()
@@ -184,6 +186,38 @@ class SessionStore @Inject constructor(
         if (sessionId.substringBefore('/') in ownedRoots) _status.update { if (it[sessionId] == st) it else it + (sessionId to st) }
         // CPU stays awake only while some turn is actively running (not while it waits for the user, an unlock or the network).
         if (states.values.any { it.value.running && !it.value.hasPendingRequest && !it.value.waitingForUnlock && !it.value.waitingForNetwork }) wakeLock.hold() else wakeLock.release()
+        refreshLive(s)
+    }
+
+    /**
+     * The running turn's Live Update (灵动岛, Android 16 promoted ongoing): posted while the user's own
+     * conversation runs, its text following the current step / 等待确认, removed when the turn ends
+     * (the finished-turn notification then takes over, see [onTurnFinished]). Plugin background
+     * sessions, subagents and automations never get one.
+     */
+    private fun refreshLive(s: SessionLive) {
+        val id = s.sessionId
+        if (id !in ownedRoots || '/' in id || ruleIdOfSession(id) != null) return
+        if (!s.running) {
+            if (livePosted.remove(id) != null) runCatching { SessionNotices.liveDone(context, id) }
+            return
+        }
+        val startedAt = s.runStartedAt ?: System.currentTimeMillis()
+        val step = when {
+            s.approval != null -> context.getString(R.string.notif_approval_title) + "：" + s.approval.toolName
+            s.question != null -> context.getString(R.string.notif_question_title)
+            s.permission != null || s.takeover != null -> context.getString(R.string.act_question_live)
+            s.waitingForUnlock -> context.getString(R.string.notif_unlock_title)
+            s.waitingForNetwork -> context.getString(R.string.live_waiting_network)
+            s.startingEngine -> context.getString(R.string.starting_engine)
+            else -> s.events.asReversed().take(50).firstOrNull { it.type == "tool/call" }
+                ?.data?.s("name")?.let { context.getString(R.string.live_step_tool, it) }
+                ?: context.getString(R.string.live_thinking)
+        }
+        val sig = "${s.title}|$step|$startedAt"
+        if (livePosted.put(id, sig) == sig) return
+        runCatching { SessionNotices.live(context, id, s.title, step, startedAt) }
+            .onFailure { android.util.Log.w(TAG, "live update failed", it) }
     }
 
     private fun EventEntity.toLogged() = LoggedEvent(seq, type, time, RpcJson.parseToJsonElement(json) as JsonObject)

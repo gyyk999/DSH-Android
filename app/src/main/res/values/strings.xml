@@ -26,6 +26,9 @@
     <string name="notif_question_title">等待回答</string>
     <string name="notif_unlock_title">解锁后继续</string>
     <string name="notif_unlock_text">下一步需要亮屏解锁才能完成。解锁手机后会自动继续。</string>
+    <string name="live_thinking">正在思考…</string>
+    <string name="live_step_tool">正在执行 %1$s</string>
+    <string name="live_waiting_network">等待网络恢复…</string>
     <string name="notif_rule_ran">自动化：%1$s</string>
     <string name="restricted_hint">开不了？安卓会限制非应用商店安装的 App。请打开“应用信息 → 右上角 ⋮ → 允许受限设置”，再回来重试。</string>
     <string name="new_session">新会话</string>
