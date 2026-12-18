@@ -83,6 +83,7 @@
     <string name="menu_commands">指令</string>
     <string name="menu_image">图片</string>
     <string name="menu_file">文件</string>
+    <string name="menu_voice_call">语音通话</string>
     <string name="cmd_permission">权限</string>
     <string name="cmd_permission_desc">切换权限预设（审批策略）</string>
     <string name="cmd_model">模型</string>

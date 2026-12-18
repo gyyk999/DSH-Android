@@ -198,6 +198,49 @@ object Notifications {
         NotificationManagerCompat.from(context).notify(sessionId, ID_SESSION_LIVE, b.build())
     }
 
+    /**
+     * The voice call on the island: the call's foreground-service notification ([ID_CALL]) itself,
+     * promoted ongoing with the same recipe as the running island (ProgressStyle + chronometer),
+     * told apart by title （语音通话）, the chip's short text （通话中 / 需要授权 / the speaking wave)
+     * and a determinate progress bar that follows the user's voice level while they speak
+     * (indeterminate otherwise). [progress] null = indeterminate. The service builds the first
+     * one for startForeground; the call controller re-posts the same slot as the state changes.
+     * Tap opens the call's conversation; 挂断 stays an expanded-card action, never on the chip.
+     */
+    fun callIslandNotification(context: Context, sessionId: String?, text: String, shortText: String,
+                               startedAt: Long, progress: Int?, hangup: PendingIntent?): android.app.Notification {
+        val b = NotificationCompat.Builder(context, CHANNEL_TASKS)
+            .setSmallIcon(R.drawable.ic_stat_dsh)
+            .setContentTitle("语音通话")
+            .setContentText(text)
+            .setShortCriticalText(shortText)
+            .setStyle(if (progress == null) NotificationCompat.ProgressStyle().setProgressIndeterminate(true)
+                      else NotificationCompat.ProgressStyle().setProgress(progress.coerceIn(0, 100)))
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setColor(CALL_COLOR)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setRequestPromotedOngoing(true)
+            .setWhen(startedAt)
+            .setUsesChronometer(true)
+            .setShowWhen(true)
+        (sessionId?.let { openSession(context, it) } ?: openRunning(context)).let(b::setContentIntent)
+        if (hangup != null) b.addAction(0, "挂断", hangup)
+        return b.build()
+    }
+
+    /** Re-posts the call island in its slot (state / wave frame changed). */
+    fun postCallIsland(context: Context, sessionId: String?, text: String, shortText: String,
+                       startedAt: Long, progress: Int?, hangup: PendingIntent?) {
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
+        @Suppress("MissingPermission")
+        NotificationManagerCompat.from(context).notify(ID_CALL,
+            callIslandNotification(context, sessionId, text, shortText, startedAt, progress, hangup))
+    }
+
+    /** Call-green accent so the call island reads differently from a running turn at a glance. */
+    private const val CALL_COLOR = 0xFF34C759.toInt()
+
     /** How long the completed island stays before the system removes it. */
     private const val LIVE_DONE_MS = 60_000L
 
@@ -235,6 +278,19 @@ object Notifications {
             .build()
         runCatching { nm.notify(ID_SESSIONS_SUMMARY, summary) }
     }
+}
+
+/**
+ * Which conversation currently owns the island through a voice call, if any. Island priority,
+ * highest first: 需要授权 (shown on the call island while a call runs) > voice call > running turn
+ * > completed turn. While a call is up, SessionStore suppresses that session's own running /
+ * completed / needs-auth island so exactly one island shows for it; other conversations' islands
+ * are untouched. Hanging up clears this and SessionStore re-posts the running island if the turn
+ * is still going. Lives here (not in the voice feature) so core.session can read it without a
+ * feature dependency.
+ */
+object CallIslandGate {
+    @Volatile var sessionId: String? = null
 }
 
 /** Notification text for a finished turn (#43): what a person can read at a glance, never a data payload. */

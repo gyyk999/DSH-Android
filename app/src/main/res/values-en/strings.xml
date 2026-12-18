@@ -83,6 +83,7 @@
     <string name="menu_commands">Commands</string>
     <string name="menu_image">Image</string>
     <string name="menu_file">File</string>
+    <string name="menu_voice_call">Voice call</string>
     <string name="cmd_permission">Permission</string>
     <string name="cmd_permission_desc">Switch the permission preset</string>
     <string name="cmd_model">Model</string>

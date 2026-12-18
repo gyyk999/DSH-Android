@@ -26,6 +26,7 @@ import io.github.jackwener.dsh.core.model.Risk
 import io.github.jackwener.dsh.core.model.RuleSpec
 import io.github.jackwener.dsh.core.model.ruleIdOfSession
 import io.github.jackwener.dsh.core.platform.AppVisibility
+import io.github.jackwener.dsh.core.platform.CallIslandGate
 import io.github.jackwener.dsh.core.platform.Connectivity
 import io.github.jackwener.dsh.core.platform.DeferredRuns
 import io.github.jackwener.dsh.core.platform.Notifications
@@ -200,6 +201,10 @@ class SessionStore @Inject constructor(
     private fun refreshLive(s: SessionLive) {
         val id = s.sessionId
         if (id !in ownedRoots || '/' in id || ruleIdOfSession(id) != null) return
+        // A voice call on this conversation owns the island (its needs-auth state shows there
+        // too); the running / completed / auth island stays suppressed until hangup, which
+        // re-posts through refreshLiveIsland. See CallIslandGate for the priority order.
+        if (CallIslandGate.sessionId == id) return
         if (!s.running) {
             if (livePosted.remove(id) == null) return
             val last = Projector.conversation(s.events, running = false).turns.lastOrNull()
@@ -245,6 +250,18 @@ class SessionStore @Inject constructor(
         if (livePosted.put(id, sig) == sig) return
         runCatching { SessionNotices.live(context, id, s.title, step, startedAt) }
             .onFailure { android.util.Log.w(TAG, "live update failed", it) }
+    }
+
+    /**
+     * Re-posts [sessionId]'s island from its current state, ignoring the de-duplication signature:
+     * the voice call hung up (gate already cleared) and a still-running turn gets its running /
+     * needs-auth island back. A turn that finished during the call does not resurrect a stale
+     * 完成 island; its ordinary finished notification already covered it.
+     */
+    fun refreshLiveIsland(sessionId: String) {
+        livePosted.remove(sessionId)
+        val s = states[sessionId]?.value ?: return
+        if (s.running) refreshLive(s)
     }
 
     private fun EventEntity.toLogged() = LoggedEvent(seq, type, time, RpcJson.parseToJsonElement(json) as JsonObject)

@@ -166,6 +166,9 @@ open class ConversationController(
     /** The screen is in front again: its session counts as seen (unread dot, notification). */
     fun markSeen() = store.setViewing(this, id)
 
+    /** Voice call hung up: give a still-running [sessionId] its island back (see CallIslandGate). */
+    fun refreshLiveIsland(sessionId: String) = store.refreshLiveIsland(sessionId)
+
     fun inspect(callId: String) { view.value = SessionView.Trajectory; focusRecord.value = "k$callId" }
 
     override fun onCleared() { store.setViewing(this, null) }

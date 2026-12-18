@@ -236,7 +236,7 @@ fun Composer(
     onManageModes: (() -> Unit)? = null,
     /** Speech input (mic button + status line); null hides it. */
     voice: io.github.jackwener.dsh.feature.voice.VoiceInput? = null,
-    /** Voice call entry (phone button next to the mic); null hides it. */
+    /** Voice call entry (in the "+" 添加 menu, not a toolbar button: the row was too crowded); null hides it. */
     onVoiceCall: (() -> Unit)? = null,
     /** The selected third-party model's levels as the engine reported them (null / empty: no 推理强度 section). */
     reasoning: ModelReasoning? = null,
@@ -358,6 +358,7 @@ fun Composer(
                     MenuSectionTitle(stringResource(R.string.menu_add))
                     MenuItem(stringResource(R.string.menu_image), { close(); pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, R.drawable.dsw_fullscreen_outline)
                     MenuItem(stringResource(R.string.menu_file), { close(); pickFile.launch(arrayOf("*/*")) }, R.drawable.dsw_paperclip_outline)
+                    if (onVoiceCall != null) MenuItem(stringResource(R.string.menu_voice_call), { close(); onVoiceCall() }, R.drawable.dsw_phone_outline)
                 }
             }
             if (showChips) Box {
@@ -443,7 +444,6 @@ fun Composer(
                 }
             }
             }
-            if (onVoiceCall != null) io.github.jackwener.dsh.feature.voice.VoiceCallButton(onVoiceCall)
             if (voice != null) io.github.jackwener.dsh.feature.voice.MicButton(voice)
             SendButton(running, state.isEmpty && !canSendEmpty, {
                 if (state.pending > 0) android.widget.Toast.makeText(context, R.string.attachments_loading, android.widget.Toast.LENGTH_SHORT).show()

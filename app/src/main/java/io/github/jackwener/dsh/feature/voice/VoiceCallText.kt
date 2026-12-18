@@ -82,4 +82,63 @@ object VoiceCallText {
         val shared = h.count { it in s }
         return shared.toFloat() / h.length >= 0.8f
     }
+
+    // ---- Call island (灵动岛) ----
+
+    /** Mic RMS at/above this counts as the user talking (speech RMS runs ~0.05–0.3, room noise far below). */
+    const val LOUD_LEVEL = 0.03f
+    /** Keep the wave up this long after the last loud frame, so it does not flicker between syllables. */
+    const val WAVE_HOLD_MS = 700L
+
+    /**
+     * True while the *user* is speaking, for the island wave. Recognised partial text that is not
+     * our own TTS echo is the strongest signal (it is also how barge-in over the TTS shows up);
+     * raw level only counts while the TTS is silent, because during playback the mic mostly
+     * hears the phone itself.
+     */
+    fun isUserSpeaking(partial: String, partialIsEcho: Boolean, ttsSpeaking: Boolean,
+                       level: Float, msSinceLoud: Long): Boolean {
+        if (partial.isNotBlank() && !partialIsEcho) return true
+        if (ttsSpeaking) return false
+        return level >= LOUD_LEVEL || msSinceLoud in 0..WAVE_HOLD_MS
+    }
+
+    private const val WAVE_BARS = "▁▂▃▄▅▆▇█"
+
+    /**
+     * One frame of the speaking wave for the island chip: 7 block bars, a peak travelling across
+     * them as [frame] advances, taller with [level]. The chip's short text is all a promoted
+     * ongoing notification can animate, so the wave is text re-posted a few times a second.
+     */
+    fun wave(level: Float, frame: Int): String {
+        val amp = (level * 3.2f).coerceIn(0.18f, 1f)
+        return buildString {
+            for (i in 0 until 7) {
+                val phase = ((i + frame) % 7) / 6f
+                val shape = 1f - kotlin.math.abs(phase * 2f - 1f)
+                val h = (0.15f + 0.85f * shape * amp).coerceIn(0f, 1f)
+                append(WAVE_BARS[(h * (WAVE_BARS.length - 1)).toInt().coerceIn(0, WAVE_BARS.length - 1)])
+            }
+        }
+    }
+
+    /**
+     * The island chip's short text. Priority: 需要授权 above everything (approval is never
+     * bypassed, and during a call it shows here instead of on the session island), then
+     * preparing, then the speaking wave, then 朗读/思考, else plain 通话中 — always distinct
+     * from the running turn's step text.
+     */
+    fun islandShort(preparing: Boolean, needsAuth: Boolean, userSpeaking: Boolean, wave: String,
+                    ttsSpeaking: Boolean, running: Boolean): String = when {
+        needsAuth -> "需要授权"
+        preparing -> "准备中"
+        userSpeaking -> wave
+        ttsSpeaking -> "朗读中"
+        running -> "思考中"
+        else -> "通话中"
+    }
+
+    /** Determinate island progress following the voice level while speaking; null = indeterminate. */
+    fun islandProgress(level: Float, userSpeaking: Boolean): Int? =
+        if (userSpeaking) (level * 260).toInt().coerceIn(10, 100) else null
 }

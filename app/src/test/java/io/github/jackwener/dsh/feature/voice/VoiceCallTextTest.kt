@@ -33,6 +33,43 @@ class VoiceCallTextTest {
         assertEquals(emptyList<String>(), VoiceCallText.sentences(""))
     }
 
+    @Test fun islandWave() {
+        val quiet = VoiceCallText.wave(0.02f, 0)
+        val loud = VoiceCallText.wave(0.3f, 0)
+        assertEquals(7, quiet.length); assertEquals(7, loud.length)
+        assertTrue(quiet.all { it in "▁▂▃▄▅▆▇█" })
+        // Louder voice, taller peak; the peak travels as frames advance.
+        assertTrue(loud.max() > quiet.max())
+        assertTrue(VoiceCallText.wave(0.2f, 0) != VoiceCallText.wave(0.2f, 1))
+        assertEquals(VoiceCallText.wave(0.2f, 0), VoiceCallText.wave(0.2f, 7))
+    }
+
+    @Test fun islandUserSpeaking() {
+        // Partial text that is not echo = speaking, even over the TTS (barge-in).
+        assertTrue(VoiceCallText.isUserSpeaking("打开微信", false, true, 0f, Long.MAX_VALUE))
+        // Echo of our own TTS is not the user; raw level during playback is not either.
+        assertFalse(VoiceCallText.isUserSpeaking("已经打开了", true, true, 0.2f, 0))
+        assertFalse(VoiceCallText.isUserSpeaking("", false, true, 0.2f, 0))
+        // TTS silent: loud level counts, and holds briefly between syllables.
+        assertTrue(VoiceCallText.isUserSpeaking("", false, false, 0.1f, Long.MAX_VALUE))
+        assertTrue(VoiceCallText.isUserSpeaking("", false, false, 0.001f, 300))
+        assertFalse(VoiceCallText.isUserSpeaking("", false, false, 0.001f, 5_000))
+    }
+
+    @Test fun islandShortPriority() {
+        val wave = VoiceCallText.wave(0.2f, 0)
+        // Needs-auth beats everything, including the wave: approval is never bypassed or hidden.
+        assertEquals("需要授权", VoiceCallText.islandShort(true, true, true, wave, true, true))
+        assertEquals("准备中", VoiceCallText.islandShort(true, false, true, wave, false, false))
+        assertEquals(wave, VoiceCallText.islandShort(false, false, true, wave, true, true))
+        assertEquals("朗读中", VoiceCallText.islandShort(false, false, false, wave, true, true))
+        assertEquals("思考中", VoiceCallText.islandShort(false, false, false, wave, false, true))
+        assertEquals("通话中", VoiceCallText.islandShort(false, false, false, wave, false, false))
+        assertEquals(null, VoiceCallText.islandProgress(0.2f, false))
+        assertTrue(VoiceCallText.islandProgress(0.2f, true)!! in 10..100)
+        assertEquals(100, VoiceCallText.islandProgress(1f, true))
+    }
+
     @Test fun echo() {
         assertTrue(VoiceCallText.isEcho("已经打开了微信", "已经打开了微信。"))
         assertTrue(VoiceCallText.isEcho("打开了", "已经打开了微信"))

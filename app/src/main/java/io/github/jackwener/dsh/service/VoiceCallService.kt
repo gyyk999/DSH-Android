@@ -8,16 +8,16 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
-import androidx.core.app.NotificationCompat
-import io.github.jackwener.dsh.MainActivity
-import io.github.jackwener.dsh.R
 import io.github.jackwener.dsh.core.platform.Notifications
 
 /**
  * Foreground service for the voice call: microphone type so continuous
  * listening keeps working while the user is in another app being controlled.
  * The call itself lives in VoiceCallController; this only keeps the process
- * (and mic access) alive and shows the ongoing-call notification with 挂断.
+ * (and mic access) alive. Its notification is the call island (promoted
+ * ongoing, see Notifications.callIslandNotification): the controller re-posts
+ * the same slot as the call state / speaking wave changes, and stopping the
+ * service on hangup removes the island.
  */
 class VoiceCallService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
@@ -29,20 +29,11 @@ class VoiceCallService : Service() {
             return START_NOT_STICKY
         }
         Notifications.createChannels(this)
-        val open = PendingIntent.getActivity(this, 0,
-            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val hangup = PendingIntent.getService(this, 1,
-            Intent(this, VoiceCallService::class.java).setAction(ACTION_HANGUP),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val n = NotificationCompat.Builder(this, Notifications.CHANNEL_TASKS)
-            .setSmallIcon(R.drawable.ic_stat_dsh)
-            .setContentTitle("语音通话中")
-            .setContentText("正在听你说话，说“停”可以打断")
-            .setOngoing(true)
-            .setContentIntent(open)
-            .addAction(0, "挂断", hangup)
-            .build()
+        val sessionId = intent?.getStringExtra(EXTRA_SESSION)
+        val startedAt = intent?.getLongExtra(EXTRA_STARTED_AT, System.currentTimeMillis())
+            ?: System.currentTimeMillis()
+        val n = Notifications.callIslandNotification(this, sessionId,
+            "正在听你说话，说“停”可以打断", "通话中", startedAt, null, hangupIntent(this))
         runCatching {
             if (Build.VERSION.SDK_INT >= 30)
                 startForeground(Notifications.ID_CALL, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
@@ -54,11 +45,20 @@ class VoiceCallService : Service() {
     companion object {
         private const val TAG = "VoiceCallService"
         private const val ACTION_HANGUP = "io.github.jackwener.dsh.VOICE_CALL_HANGUP"
+        private const val EXTRA_SESSION = "session"
+        private const val EXTRA_STARTED_AT = "startedAt"
         /** Set by the controller while a call is active (notification 挂断). */
         @Volatile var onHangup: (() -> Unit)? = null
 
-        fun start(context: Context) {
-            runCatching { context.startForegroundService(Intent(context, VoiceCallService::class.java)) }
+        /** The island's 挂断 action (expanded card only); shared by the service and controller updates. */
+        fun hangupIntent(context: Context): PendingIntent = PendingIntent.getService(context, 1,
+            Intent(context, VoiceCallService::class.java).setAction(ACTION_HANGUP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+
+        fun start(context: Context, sessionId: String?, startedAt: Long) {
+            val intent = Intent(context, VoiceCallService::class.java)
+                .putExtra(EXTRA_SESSION, sessionId).putExtra(EXTRA_STARTED_AT, startedAt)
+            runCatching { context.startForegroundService(intent) }
                 .onFailure { Log.w(TAG, "start refused", it) }
         }
 

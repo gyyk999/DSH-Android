@@ -53,6 +53,8 @@ import io.github.jackwener.dsh.core.designsystem.Dsh
 import io.github.jackwener.dsh.core.designsystem.DshType
 import io.github.jackwener.dsh.core.designsystem.Radius
 import io.github.jackwener.dsh.core.designsystem.pressable
+import io.github.jackwener.dsh.core.platform.CallIslandGate
+import io.github.jackwener.dsh.core.platform.Notifications
 import io.github.jackwener.dsh.core.session.SessionLive
 import io.github.jackwener.dsh.core.session.o
 import io.github.jackwener.dsh.core.session.textOf
@@ -63,6 +65,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -161,6 +164,8 @@ class VoiceCallController private constructor(private val appContext: Context) {
     private var announcedApproval: String? = null
     private var lastUtteranceAt = 0L
     private var lastUtterance = ""
+    private var callStartedAt = 0L
+    private var lastLoudAt = 0L
     private var focusRequest: AudioFocusRequest? = null
 
     fun micGranted() = ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) ==
@@ -174,12 +179,18 @@ class VoiceCallController private constructor(private val appContext: Context) {
         sessionId = vm.id
         active = true; minimized = false; note = null; partial = ""; lastHeard = ""; lastReply = ""
         announcedApproval = null
+        callStartedAt = System.currentTimeMillis(); lastLoudAt = 0L
         baselineSeq = vm.live.value.events.maxOfOrNull { it.seq } ?: 0L
         speaker = Speaker(appContext, scope)
         VoiceCallService.onHangup = { scope.launch { end() } }
-        VoiceCallService.start(appContext)
+        // The call owns this conversation's island from here (CallIslandGate): drop any running /
+        // completed island already up, and SessionStore suppresses new ones until hangup.
+        CallIslandGate.sessionId = sessionId
+        sessionId?.let { Notifications.cancelLive(appContext, it) }
+        VoiceCallService.start(appContext, sessionId, callStartedAt)
         requestFocus()
         observeLive(vm)
+        islandLoop(vm)
         jobs += scope.launch(Dispatchers.IO) {
             runCatching {
                 if (!OfflineVoice.ready(appContext)) {
@@ -194,7 +205,10 @@ class VoiceCallController private constructor(private val appContext: Context) {
                 preparing = null
                 s.runContinuous(
                     onReady = { scope.launch { note = null } },
-                    onLevel = { v -> scope.launch { level = v } },
+                    onLevel = { v -> scope.launch {
+                        level = v
+                        if (v >= VoiceCallText.LOUD_LEVEL) lastLoudAt = System.currentTimeMillis()
+                    } },
                     onPartial = { t -> scope.launch {
                         if (!active) return@launch
                         partial = t
@@ -219,8 +233,53 @@ class VoiceCallController private constructor(private val appContext: Context) {
         speaker?.shutdown(); speaker = null
         abandonFocus()
         VoiceCallService.onHangup = null
+        // Hangup removes the call island with the service; clear the gate first so a still-running
+        // turn immediately gets its own running / needs-auth island back.
+        val endedSession = sessionId
+        CallIslandGate.sessionId = null
         VoiceCallService.stop(appContext)
+        if (endedSession != null) vm?.refreshLiveIsland(endedSession)
         vm = null; sessionId = null
+    }
+
+    /**
+     * Keeps the call island current: re-posts the foreground-service notification only when the
+     * chip text / body / progress actually change. While the user speaks that is a wave frame
+     * every tick (~3.5 posts/s, the most a promoted ongoing notification can animate); silent
+     * states post once and then stay put. Needs-auth outranks the wave (VoiceCallText.islandShort).
+     */
+    private fun islandLoop(vm: ConversationController) {
+        jobs += scope.launch {
+            var frame = 0
+            var posted = ""
+            while (active) {
+                val live = vm.live.value
+                val now = System.currentTimeMillis()
+                val userSpeaking = VoiceCallText.isUserSpeaking(
+                    partial, VoiceCallText.isEcho(partial, speaker?.currentText.orEmpty()),
+                    speaking, level, if (lastLoudAt == 0L) Long.MAX_VALUE else now - lastLoudAt)
+                if (userSpeaking) frame++
+                val wave = VoiceCallText.wave(level, frame)
+                val short = VoiceCallText.islandShort(preparing != null, live.hasPendingRequest,
+                    userSpeaking, wave, speaking, live.running)
+                val text = when {
+                    live.hasPendingRequest -> "需要你确认，请看屏幕点一下"
+                    preparing != null -> preparing!!
+                    userSpeaking && partial.isNotBlank() -> "你说：" + partial.take(40)
+                    userSpeaking -> "正在听你说话…"
+                    note != null -> note!!
+                    else -> voiceCallPhase(this@VoiceCallController, live)
+                }
+                val progress = VoiceCallText.islandProgress(level, userSpeaking)
+                val sig = "$short|$text|$progress"
+                if (sig != posted) {
+                    posted = sig
+                    Notifications.postCallIsland(appContext, sessionId, text, short,
+                        callStartedAt, progress, VoiceCallService.hangupIntent(appContext))
+                }
+                delay(ISLAND_TICK_MS)
+            }
+        }
     }
 
     /** Speak replies as they land; announce approvals; end if the user switches conversation. */
@@ -315,6 +374,8 @@ class VoiceCallController private constructor(private val appContext: Context) {
     }
 
     companion object {
+        /** Island refresh cadence: wave frames while speaking, near-free signature checks otherwise. */
+        private const val ISLAND_TICK_MS = 280L
         @Volatile private var instance: VoiceCallController? = null
         fun get(context: Context): VoiceCallController =
             instance ?: synchronized(this) {
@@ -409,17 +470,5 @@ fun VoiceCallOverlay(call: VoiceCallController, live: SessionLive) {
         }
         Spacer(Modifier.height(8.dp))
         Text("挂断", style = DshType.xs13m, color = c.labelSecondary)
-    }
-}
-
-/** Composer entry: phone button next to the mic. */
-@Composable
-fun VoiceCallButton(onClick: () -> Unit) {
-    val c = Dsh.colors
-    Box(Modifier.size(34.dp).semantics { contentDescription = "语音通话" }, contentAlignment = Alignment.Center) {
-        Box(Modifier.size(28.dp).clip(CircleShape).background(c.selector)
-            .pressable(onClick, CircleShape), contentAlignment = Alignment.Center) {
-            DIcon(R.drawable.dsw_phone_outline, size = 14.dp, tint = c.labelPrimary)
-        }
     }
 }
