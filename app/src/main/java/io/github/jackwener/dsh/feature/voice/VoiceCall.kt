@@ -36,6 +36,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -353,15 +357,32 @@ class VoiceCallController private constructor(private val appContext: Context) {
 
     private var session: OfflineVoice.Session? = null
     private var systemSession: SystemVoice? = null
+    private var doubaoSession: DoubaoVoice? = null
     private var listenGen = 0
     /** Recognition engine for the call: "system" (Xiaomi system engine,
      *  diagnostic default) or "offline" (sherpa). Persisted, switchable
      *  mid-call from the call page. */
     var engine by mutableStateOf(
         appContext.getSharedPreferences("voice_call", Context.MODE_PRIVATE)
-            .getString("call_engine", "system") ?: "system")
+            .getString("call_engine", "doubao") ?: "doubao")
         private set
-    val engineLabel: String get() = if (engine == "system") "小米系统引擎" else "离线本地引擎"
+    val engineLabel: String get() = when (engine) {
+        "doubao" -> "豆包云端识别"; "system" -> "小米系统引擎"; else -> "离线本地引擎"
+    }
+    var doubaoKeyTick by mutableStateOf(0)
+        private set
+    val hasDoubaoKey: Boolean get() {
+        doubaoKeyTick
+        return !appContext.getSharedPreferences("voice_call", Context.MODE_PRIVATE)
+            .getString("doubao_api_key", "").isNullOrBlank()
+    }
+    fun setDoubaoKey(key: String) {
+        appContext.getSharedPreferences("voice_call", Context.MODE_PRIVATE)
+            .edit().putString("doubao_api_key", key.trim()).apply()
+        doubaoKeyTick++
+        note = if (key.isBlank()) "豆包 API Key 已清除" else "豆包 API Key 已保存"
+        if (active && engine == "doubao") { stopListening(); startListening() }
+    }
     private var jobs = mutableListOf<Job>()
     private var baselineSeq = Long.MAX_VALUE
     private var announcedApproval: String? = null
@@ -482,7 +503,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
     /** Switch recognition engine mid-call (system <-> offline), persisted. */
     fun switchEngine() {
         if (!active) return
-        engine = if (engine == "system") "offline" else "system"
+        engine = when (engine) { "doubao" -> "system"; "system" -> "offline"; else -> "doubao" }
         appContext.getSharedPreferences("voice_call", Context.MODE_PRIVATE)
             .edit().putString("call_engine", engine).apply()
         Log.i("VoiceSystemAsr", "switchEngine -> $engine")
@@ -534,11 +555,58 @@ class VoiceCallController private constructor(private val appContext: Context) {
     private fun stopListening() {
         listenGen++
         systemSession?.stop(); systemSession = null
+        doubaoSession?.stop(); doubaoSession = null
         session?.stop(); session = null
     }
 
     private fun startListening() {
-        if (engine == "system") startSystemListening() else startOfflineListening()
+        when (engine) {
+            "doubao" -> startDoubaoListening()
+            "system" -> startSystemListening()
+            else -> startOfflineListening()
+        }
+    }
+
+    private fun startDoubaoListening() {
+        val key = appContext.getSharedPreferences("voice_call", Context.MODE_PRIVATE)
+            .getString("doubao_api_key", "") ?: ""
+        if (key.isBlank()) {
+            note = "先点下面填豆包 API Key，已切离线本地识别"
+            engine = "offline"
+            startOfflineListening()
+            return
+        }
+        preparing = "连接豆包云端识别…"
+        val dv = DoubaoVoice(appContext, key)
+        doubaoSession = dv
+        dv.start(object : DoubaoVoice.Callbacks {
+            override fun onReady() {
+                if (!active || doubaoSession !== dv) return
+                preparing = null; note = "豆包云端识别已连接"
+            }
+            override fun onLevel(level: Float) {
+                if (!active || doubaoSession !== dv) return
+                this@VoiceCallController.level = level
+                if (level >= VoiceCallText.LOUD_LEVEL) lastLoudAt = System.currentTimeMillis()
+            }
+            override fun onPartial(text: String) {
+                if (active && doubaoSession === dv) handlePartial(text)
+            }
+            override fun onFinal(text: String) {
+                if (active && doubaoSession === dv) onUtterance(text)
+            }
+            override fun onUnheard() {
+                if (active && doubaoSession === dv) this@VoiceCallController.onUnheard()
+            }
+            override fun onFatal(reason: String) {
+                if (!active || doubaoSession !== dv) return
+                doubaoSession = null
+                engine = "offline"
+                note = reason + "，已切离线本地识别"
+                speaker?.announce("豆包识别没接上，已切离线识别。")
+                startOfflineListening()
+            }
+        })
     }
 
     private fun startSystemListening() {
@@ -1214,6 +1282,34 @@ fun VoiceCallOverlay(call: VoiceCallController, live: SessionLive) {
                     .pressable({ call.switchTtsRate() }, Radius.sm)
                     .padding(horizontal = 12.dp, vertical = 6.dp),
                 style = DshType.xs13m, color = c.labelSecondary)
+        }
+        Spacer(Modifier.height(8.dp))
+        var showKeyDialog by remember { mutableStateOf(false) }
+        Text(if (call.hasDoubaoKey) "豆包 API Key：已填写（点按修改）" else "豆包 API Key：未填写（点按填写）",
+            Modifier.clip(Radius.sm).background(c.bgLayer2)
+                .pressable({ showKeyDialog = true }, Radius.sm)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            style = DshType.xs13m, color = c.labelSecondary)
+        if (showKeyDialog) {
+            var keyText by remember { mutableStateOf("") }
+            AlertDialog(
+                onDismissRequest = { showKeyDialog = false },
+                title = { Text("豆包 API Key") },
+                text = {
+                    Column {
+                        Text("在火山引擎语音技术控制台开通豆包流式语音识别 2.0 后，复制 API Key 粘贴到这里。只存在本机，不进聊天记录。",
+                            style = DshType.xs13, color = c.labelSecondary)
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(keyText, { keyText = it }, singleLine = true,
+                            placeholder = { Text("粘贴 API Key") })
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { call.setDoubaoKey(keyText); showKeyDialog = false }) { Text("保存") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showKeyDialog = false }) { Text("取消") }
+                })
         }
         Spacer(Modifier.height(12.dp))
         val shown = call.partial.ifBlank { call.lastHeard }

@@ -1,0 +1,228 @@
+package io.github.jackwener.dsh.feature.voice
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.util.Log
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okio.ByteString
+import okio.ByteString.Companion.toByteString
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
+import kotlin.concurrent.thread
+import kotlin.math.sqrt
+
+/**
+ * Doubao streaming ASR 2.0 (volc.seedasr.sauc.duration) over WebSocket:
+ * binary v1 framing, gzip JSON full-client request with hotwords, then
+ * 200 ms PCM16/16k audio frames. API key comes from settings (never
+ * hard-coded, never logged). Any failure -> onFatal, caller falls back
+ * to the local offline model. Local quick commands/barge-in stay in the
+ * call controller: partials feed the same handlePartial path.
+ */
+class DoubaoVoice(private val context: Context, private val apiKey: String) {
+    interface Callbacks {
+        fun onReady()
+        fun onLevel(level: Float)
+        fun onPartial(text: String)
+        fun onFinal(text: String)
+        fun onUnheard()
+        fun onFatal(reason: String)
+    }
+
+    private val stopped = AtomicBoolean(false)
+    @Volatile private var ws: WebSocket? = null
+    @Volatile private var record: AudioRecord? = null
+    private var seq = 1
+    private var lastDefinite = ""
+    private var lastPartial = ""
+    private var heardSpeechAt = 0L
+
+    fun stop() {
+        stopped.set(true)
+        runCatching { ws?.cancel() }; ws = null
+        runCatching { record?.stop() }; runCatching { record?.release() }; record = null
+    }
+
+    @SuppressLint("MissingPermission")
+    fun start(cb: Callbacks) {
+        if (apiKey.isBlank()) { cb.onFatal("未填豆包 API Key"); return }
+        val request = Request.Builder()
+            .url("wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async")
+            .header("X-Api-Key", apiKey)
+            .header("X-Api-Resource-Id", "volc.seedasr.sauc.duration")
+            .header("X-Api-Request-Id", UUID.randomUUID().toString())
+            .header("X-Api-Connect-Id", UUID.randomUUID().toString())
+            .build()
+        val client = OkHttpClient.Builder()
+            .connectTimeout(8, TimeUnit.SECONDS).readTimeout(0, TimeUnit.SECONDS)
+            .pingInterval(20, TimeUnit.SECONDS).build()
+        ws = client.newWebSocket(request, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                Log.i(TAG, "open code=" + response.code)
+                webSocket.send(frame(0x1, 0x1, seq++, gzip(fullRequest())))
+                cb.onReady()
+                startMic(webSocket, cb)
+            }
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                if (stopped.get()) return
+                runCatching { parse(bytes.toByteArray(), cb) }
+                    .onFailure { Log.w(TAG, "parse fail: " + it.message) }
+            }
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (stopped.get()) return
+                Log.e(TAG, "failure code=" + response?.code + " " + t.message)
+                cb.onFatal("豆包识别连接失败" + (response?.code?.let { "（HTTP $it）" } ?: ""))
+            }
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (!stopped.get()) cb.onFatal("豆包识别已断开（$code）")
+            }
+        })
+    }
+
+    private fun fullRequest(): ByteArray {
+        val hotwords = JSONArray()
+        listOf("抖音", "DSH", "评论区", "点赞", "下滑", "上滑", "微信", "哔哩哔哩",
+            "小红书", "续火花", "打开", "关闭", "不用了").forEach {
+            hotwords.put(JSONObject().put("word", it))
+        }
+        val contextJson = JSONObject()
+            .put("hotwords", hotwords)
+            .put("context_type", "dialog_ctx")
+            .toString()
+        val json = JSONObject()
+            .put("user", JSONObject().put("uid", "dsh-android"))
+            .put("audio", JSONObject()
+                .put("format", "pcm").put("rate", 16000).put("bits", 16).put("channel", 1)
+                .put("language", "zh-CN"))
+            .put("request", JSONObject()
+                .put("model_name", "bigmodel")
+                .put("enable_itn", true).put("enable_punc", true)
+                .put("enable_nonstream", true)
+                .put("show_utterances", true)
+                .put("end_window_size", 800)
+                .put("corpus", JSONObject().put("context", contextJson)))
+        return json.toString().toByteArray(Charsets.UTF_8)
+    }
+
+    /** Binary v1 frame: 4B header + 4B seq + 4B payload size + payload. */
+    private fun frame(msgType: Int, flags: Int, sequence: Int, payload: ByteArray): ByteString {
+        val buf = ByteBuffer.allocate(12 + payload.size).order(ByteOrder.BIG_ENDIAN)
+        buf.put(0x11.toByte())
+        buf.put(((msgType shl 4) or flags).toByte())
+        buf.put(0x11.toByte()) // JSON serialization + gzip (audio payload also gzipped)
+        buf.put(0)
+        buf.putInt(sequence)
+        buf.putInt(payload.size)
+        buf.put(payload)
+        return buf.array().toByteString()
+    }
+
+    private fun gzip(data: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream()
+        GZIPOutputStream(out).use { it.write(data) }
+        return out.toByteArray()
+    }
+    private fun gunzip(data: ByteArray): ByteArray =
+        GZIPInputStream(data.inputStream()).readBytes()
+
+    private fun parse(data: ByteArray, cb: Callbacks) {
+        if (data.size < 4) return
+        val msgType = (data[1].toInt() ushr 4) and 0xF
+        val flags = data[1].toInt() and 0xF
+        val compression = data[2].toInt() and 0xF
+        var offset = 4
+        if (flags and 0x1 != 0 || flags and 0x2 != 0) offset += 4 // sequence
+        if (msgType == 0xF) { // error
+            if (data.size >= offset + 8) {
+                val code = ByteBuffer.wrap(data, offset, 4).order(ByteOrder.BIG_ENDIAN).int
+                Log.e(TAG, "server error code=$code")
+                if (!stopped.get()) cb.onFatal("豆包识别出错（$code）")
+            }
+            return
+        }
+        if (data.size < offset + 4) return
+        val size = ByteBuffer.wrap(data, offset, 4).order(ByteOrder.BIG_ENDIAN).int
+        offset += 4
+        if (size < 0 || offset + size > data.size) return
+        var payload = data.copyOfRange(offset, offset + size)
+        if (compression == 1) payload = runCatching { gunzip(payload) }.getOrElse { return }
+        val json = JSONObject(String(payload, Charsets.UTF_8))
+        val result = json.optJSONObject("result") ?: return
+        val utterances = result.optJSONArray("utterances")
+        if (utterances != null && utterances.length() > 0) {
+            for (i in 0 until utterances.length()) {
+                val u = utterances.optJSONObject(i) ?: continue
+                val text = u.optString("text").trim()
+                if (text.isEmpty()) continue
+                if (u.optBoolean("definite")) {
+                    if (text != lastDefinite) {
+                        lastDefinite = text; lastPartial = ""
+                        Log.i(TAG, "final len=" + text.length)
+                        cb.onFinal(text)
+                    }
+                } else if (text != lastPartial) {
+                    lastPartial = text
+                    cb.onPartial(text)
+                }
+            }
+        } else {
+            val text = result.optString("text").trim()
+            if (text.isNotEmpty() && text != lastPartial) { lastPartial = text; cb.onPartial(text) }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startMic(webSocket: WebSocket, cb: Callbacks) {
+        thread(name = "doubao-mic", isDaemon = true) {
+            val minBuf = AudioRecord.getMinBufferSize(16000,
+                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+            val rec = AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, 16000,
+                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                maxOf(minBuf * 2, 6400))
+            record = rec
+            runCatching {
+                if (AcousticEchoCanceler.isAvailable()) {
+                    AcousticEchoCanceler.create(rec.audioSessionId)?.enabled = true
+                }
+            }
+            rec.startRecording()
+            val buf = ByteArray(6400) // 200 ms
+            var levelTick = 0L
+            while (!stopped.get()) {
+                val n = rec.read(buf, 0, buf.size)
+                if (n <= 0) { if (n < 0) break else continue }
+                var sum = 0.0
+                var i = 0
+                while (i + 1 < n) {
+                    val v = ((buf[i + 1].toInt() shl 8) or (buf[i].toInt() and 0xFF)).toShort().toInt()
+                    sum += v.toDouble() * v; i += 2
+                }
+                val rms = sqrt(sum / (n / 2)) / 32768.0
+                val now = System.currentTimeMillis()
+                if (rms > 0.02) heardSpeechAt = now
+                if (now - levelTick > 100) { levelTick = now; cb.onLevel(rms.toFloat()) }
+                val ok = webSocket.send(frame(0x2, 0x1, seq++, gzip(buf.copyOf(n))))
+                if (!ok) break
+            }
+            runCatching { rec.stop() }; runCatching { rec.release() }
+        }
+    }
+
+    private companion object { const val TAG = "VoiceDoubaoAsr" }
+}

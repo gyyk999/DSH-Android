@@ -30,6 +30,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -265,6 +268,42 @@ private fun GeneralSection(vm: SettingsViewModel) {
             })
         SettingsRow(stringResource(R.string.voice_on_assist), stringResource(R.string.voice_on_assist_desc),
             trailing = { DSwitch(s.voiceOnAssist, { vm.setVoiceOnAssist(it) }) })
+        // Doubao streaming ASR API key: stored only on-device, never in chat.
+        var showDoubaoKey by remember { mutableStateOf(false) }
+        var doubaoKeyTick by remember { mutableStateOf(0) }
+        val hasDoubaoKey = remember(doubaoKeyTick) {
+            !context.getSharedPreferences("voice_call", android.content.Context.MODE_PRIVATE)
+                .getString("doubao_api_key", "").isNullOrBlank()
+        }
+        SettingsRow("豆包语音识别 API Key",
+            if (hasDoubaoKey) "已填写，通话识别可切豆包云端" else "未填写，火山引擎开通后粘贴",
+            onClick = { showDoubaoKey = true },
+            trailing = {
+                DIcon(R.drawable.dsw_chevron_right_outline, size = 14.dp, tint = Dsh.colors.labelTertiary)
+            })
+        if (showDoubaoKey) {
+            var keyText by remember { mutableStateOf("") }
+            AlertDialog(
+                onDismissRequest = { showDoubaoKey = false },
+                title = { Text("豆包 API Key") },
+                text = {
+                    androidx.compose.foundation.layout.Column {
+                        Text("火山引擎语音技术控制台开通豆包流式语音识别 2.0 后复制 API Key 粘贴。只存在本机。")
+                        OutlinedTextField(keyText, { keyText = it }, singleLine = true,
+                            placeholder = { Text("粘贴 API Key") })
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        context.getSharedPreferences("voice_call", android.content.Context.MODE_PRIVATE)
+                            .edit().putString("doubao_api_key", keyText.trim()).apply()
+                        doubaoKeyTick++; showDoubaoKey = false
+                    }) { Text("保存") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showDoubaoKey = false }) { Text("取消") }
+                })
+        }
         SettingsRow(stringResource(R.string.allow_external_apps), stringResource(R.string.allow_external_apps_desc),
             trailing = { DSwitch(s.allowExternalApps, { vm.setAllowExternalApps(it) }) })
     }

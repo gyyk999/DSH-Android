@@ -39,23 +39,10 @@ object OfflineVoice {
     // release; gh-proxy (China-reachable, Range-capable) first, then GitHub
     // direct, HuggingFace original, another proxy -- whichever is fastest.
     private const val GH = "https://github.com/gyyk999/DSH-Android/releases/download/voice-model-bilingual-v1/"
-    private const val GH_X = "https://github.com/gyyk999/DSH-Android/releases/download/voice-model-xasr480-v1/"
     private const val HF = "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20/resolve/main/"
     private data class ModelFile(val name: String, val size: Long, val sha256: String, val urls: List<String>)
     private fun mf(name: String, size: Long, sha: String) = ModelFile(name, size, sha,
         listOf("https://gh-proxy.com/" + GH + name, GH + name, HF + name, "https://ghproxy.net/" + GH + name))
-    private fun xf(name: String, size: Long, sha: String) = ModelFile(name, size, sha,
-        listOf("https://gh-proxy.com/" + GH_X + name, GH_X + name, "https://ghproxy.net/" + GH_X + name))
-    // X-ASR zh-en 480ms int8 (~169 MB): primary since 2026-12-19. The old
-    // bilingual model stays on disk untouched as rollback if X-ASR fails
-    // to load or download.
-    private val FILES_X = listOf(
-        xf("encoder.int8.onnx", 155278641, "908596dcc137a73b95be908ca55e88caa1b3dbbe8027c171615f4b0609c5eb1e"),
-        xf("decoder.onnx", 11309084, "a1cbc9eac2d5e3fb6617a218c67ad6daaa7f4e0fd225f08b2c22ab0413c8c257"),
-        xf("joiner.int8.onnx", 2581422, "aedb7fa697b2ab43f20499826fff7c997eea7d67db77be97769aeeeb726e63b3"),
-        xf("tokens.txt", 58806, "b818a60878b9aae978cbb8ad594acbd403d76d1af2e31ef4197c84e2dbdba27c"),
-        xf("silero_vad.onnx", 643854, "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6"),
-    )
     private val FILES = listOf(
         mf("encoder-epoch-99-avg-1.int8.onnx", 181895032, "8fa764187a261844f859d7143ebaa563af5d10adfece4c18a8f414c88cba2a9b"),
         mf("decoder-epoch-99-avg-1.onnx", 13876452, "2e3b5ec371f8899ee6acd829fd753ba45772df57a91bdf37cde3136354e7db7d"),
@@ -66,13 +53,10 @@ object OfflineVoice {
                 "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx",
                 "https://ghproxy.net/" + GH + "silero_vad.onnx")),
     )
-    private val TOTAL = FILES_X.sumOf { it.size }
+    private val TOTAL = FILES.sumOf { it.size }
     // Own dir: never mix with the zh-14M small model or old partial files.
-    fun dir(c: Context) = File(c.filesDir, "voice-model-xasr480").apply { mkdirs() }
-    fun oldDir(c: Context) = File(c.filesDir, "voice-model-bilingual").apply { mkdirs() }
-    fun xReady(c: Context) = FILES_X.all { File(dir(c), it.name).length() == it.size }
-    fun oldReady(c: Context) = FILES.all { File(oldDir(c), it.name).length() == it.size }
-    fun ready(c: Context) = xReady(c) // X-ASR is primary; download() falls back to bilingual on failure
+    fun dir(c: Context) = File(c.filesDir, "voice-model-bilingual").apply { mkdirs() }
+    fun ready(c: Context) = FILES.all { File(dir(c), it.name).length() == it.size }
 
     /**
      * Blocking multi-source download with byte progress 0..1; call off the
@@ -80,12 +64,8 @@ object OfflineVoice {
      * retries (tap mic again). Throws with a user-readable reason.
      */
     fun download(c: Context, onProgress: (Float) -> Unit) {
-        if (xReady(c)) { onProgress(1f); return }
-        try { downloadFiles(dir(c), FILES_X, onProgress) }
-        catch (e: Exception) {
-            if (oldReady(c)) { android.util.Log.w("VoiceAudio", "xasr download failed, rollback bilingual: " + e.message); onProgress(1f); return }
-            throw e
-        }
+        if (ready(c)) { onProgress(1f); return }
+        downloadFiles(dir(c), FILES, onProgress)
     }
     private fun downloadFiles(d: File, files: List<ModelFile>, onProgress: (Float) -> Unit) {
         val total = files.sumOf { it.size }
@@ -318,6 +298,8 @@ object OfflineVoice {
         // Drop the zh-14M small model and old partial leftovers; never loaded again.
         runCatching { File(c.filesDir, "voice-model-zh14m").deleteRecursively() }
         runCatching { File(c.filesDir, "voice-model").deleteRecursively() }
+        // X-ASR experiment removed (Evan): original bilingual model only.
+        runCatching { File(c.filesDir, "voice-model-xasr480").deleteRecursively() }
         // NOTE: no acoustic hotwords / modified_beam_search (native abort
         // on device 2026-12-19). Greedy search only.
         fun recognizerFor(d: File, enc: String, dec: String, join: String) = OnlineRecognizer(null, OnlineRecognizerConfig(
@@ -329,20 +311,12 @@ object OfflineVoice {
             endpointConfig = EndpointConfig(
                 rule1 = EndpointRule(false, 0.7f, 0f), rule2 = EndpointRule(true, 0.8f, 0f), rule3 = EndpointRule(false, 0f, 20f)), // rule2 0.8s: 0.28s cut 打开抖音->打开, 打开DSH->打开DS
             enableEndpoint = true, decodingMethod = "greedy_search"))
-        val useX = xReady(c)
-        val recognizer = try {
-            if (useX) recognizerFor(dir(c), "encoder.int8.onnx", "decoder.onnx", "joiner.int8.onnx")
-            else recognizerFor(oldDir(c), "encoder-epoch-99-avg-1.int8.onnx", "decoder-epoch-99-avg-1.onnx", "joiner-epoch-99-avg-1.int8.onnx")
-        } catch (e: Exception) {
-            if (!useX || !oldReady(c)) throw e
-            android.util.Log.w("VoiceAudio", "xasr load failed, rollback bilingual: " + e.message)
-            recognizerFor(oldDir(c), "encoder-epoch-99-avg-1.int8.onnx", "decoder-epoch-99-avg-1.onnx", "joiner-epoch-99-avg-1.int8.onnx")
-        }
-        val vadDir = if (useX) dir(c) else oldDir(c)
+        val recognizer = recognizerFor(dir(c), "encoder-epoch-99-avg-1.int8.onnx", "decoder-epoch-99-avg-1.onnx", "joiner-epoch-99-avg-1.int8.onnx")
+        val vadDir = dir(c)
         val vad = Vad(null, VadModelConfig(
             sileroVadModelConfig = SileroVadModelConfig(model = File(vadDir, "silero_vad.onnx").path, threshold = 0.4f),
             sampleRate = 16000, numThreads = 1, provider = "cpu"))
-        android.util.Log.i("VoiceAudio", "model=" + if (useX) "x-asr-480ms" else "bilingual-rollback")
+        android.util.Log.i("VoiceAudio", "model=bilingual-original")
         cached = recognizer to vad
         return Session(recognizer, vad)
     }

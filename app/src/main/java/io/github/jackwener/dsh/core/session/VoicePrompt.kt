@@ -11,15 +11,9 @@ package io.github.jackwener.dsh.core.session
 object VoicePrompt {
     const val MARKER = "\n[voice]"
     const val FULL = MARKER +
-        " Voice call: reply with ONE short spoken answer only, no second screen version," +
-        " no headings, bullets or field labels. Tiers: action = 1 brief sentence" +
-        " (say the process briefly, e.g. opening, then done); greeting/simple = 1-2 sentences;" +
-        " person/topic lookup = 3-5 sentences; list = key points only" +
-        " (rankings top 3, short lists complete, steps = total+first+last)." +
-        " Result first, one idea per sentence, like a person talking, no service-desk phrases," +
-        " identity/purpose merged into one brief paragraph." +
-        " Reply in Chinese only, no English sentences; Tencent Hunyuan read as Chinese," +
-        " DSH and AI as letters; numbers in spoken Chinese."
+        " Voice call: ONE short spoken answer in Chinese, no second version," +
+        " no headings/bullets/labels. Action: 1 brief sentence; simple: 1-2;" +
+        " lookup: 3-5; list: key points. Result first, like a person talking."
     const val SHORT = MARKER
 
     private val LEGACY = "\n（语音通话中，双通道回复："
