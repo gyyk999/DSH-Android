@@ -1031,7 +1031,7 @@ class SessionStore @Inject constructor(
     }
 
     /** Latest user utterance of [sessionId] came from a voice call (marker intact in the raw event). */
-    private fun isVoiceTurn(sessionId: String): Boolean =
+    private suspend fun isVoiceTurn(sessionId: String): Boolean =
         flowOf(sessionId).value.events.lastOrNull {
             it.type == "user/message" && it.data.o("source")?.s("kind") == "user"
         }?.let { VoicePrompt.isVoice(textOf(it.data["content"])) } == true
