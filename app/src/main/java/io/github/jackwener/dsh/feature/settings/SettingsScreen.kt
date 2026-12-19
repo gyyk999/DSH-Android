@@ -292,22 +292,69 @@ private fun GeneralSection(vm: SettingsViewModel) {
                 DIcon(R.drawable.dsw_chevron_right_outline, size = 14.dp, tint = Dsh.colors.labelTertiary)
             })
         if (showDoubaoKey) {
+            val savedKey = remember(doubaoKeyTick) {
+                context.getSharedPreferences("voice_call", android.content.Context.MODE_PRIVATE)
+                    .getString("doubao_api_key", "") ?: ""
+            }
+            val maskedKey = if (savedKey.length > 4)
+                "••••" + savedKey.takeLast(4) else if (savedKey.isNotEmpty()) "••••" else ""
             var keyText by remember { mutableStateOf("") }
+            var dialogTesting by remember { mutableStateOf(false) }
+            var dialogTestOk by remember { mutableStateOf<Boolean?>(null) }
+            var dialogTestMsg by remember { mutableStateOf<String?>(null) }
             AlertDialog(
                 onDismissRequest = { showDoubaoKey = false },
                 title = { Text("豆包 API Key") },
                 text = {
                     androidx.compose.foundation.layout.Column {
                         Text("火山引擎语音技术控制台开通豆包流式语音识别 2.0 后复制 API Key 粘贴。只存在本机。")
+                        if (savedKey.isNotEmpty())
+                            Text("已保存：$maskedKey（不改就不用重新粘贴）")
                         OutlinedTextField(keyText, { keyText = it }, singleLine = true,
-                            placeholder = { Text("粘贴 API Key") })
+                            placeholder = {
+                                Text(if (savedKey.isNotEmpty()) "已保存 $maskedKey" else "粘贴 API Key")
+                            })
+                        Row(verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(
+                                enabled = !dialogTesting &&
+                                    (keyText.isNotBlank() || savedKey.isNotEmpty()),
+                                onClick = {
+                                    dialogTesting = true
+                                    dialogTestOk = null
+                                    dialogTestMsg = "正在测试…"
+                                    val startedAt = System.currentTimeMillis()
+                                    val keyToTest = keyText.ifBlank { savedKey }
+                                    io.github.jackwener.dsh.feature.voice.DoubaoVoice
+                                        .testConnection(context, keyToTest) { ok, msg ->
+                                            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                                val ms = System.currentTimeMillis() - startedAt
+                                                dialogTesting = false
+                                                dialogTestOk = ok
+                                                dialogTestMsg = if (ok)
+                                                    "✓ 连接成功 · ${ms} ms" else "$msg · ${ms} ms"
+                                            }
+                                        }
+                                }) { Text(if (dialogTesting) "测试中…" else "测试连接") }
+                            dialogTestMsg?.let { msg ->
+                                Text(msg, color = when (dialogTestOk) {
+                                    true -> androidx.compose.ui.graphics.Color(0xFF2E9E4F)
+                                    false -> Dsh.colors.error
+                                    null -> Dsh.colors.labelSecondary
+                                })
+                            }
+                        }
                     }
                 },
                 confirmButton = {
                     TextButton(onClick = {
-                        io.github.jackwener.dsh.feature.voice.VoiceCallController
-                            .get(context).setDoubaoKey(keyText)
-                        doubaoKeyTick++; showDoubaoKey = false
+                        // Blank field with a saved key means "keep it", never clear it.
+                        if (keyText.isNotBlank()) {
+                            io.github.jackwener.dsh.feature.voice.VoiceCallController
+                                .get(context).setDoubaoKey(keyText)
+                            doubaoKeyTick++
+                        }
+                        showDoubaoKey = false
                     }) { Text("保存") }
                 },
                 dismissButton = {
