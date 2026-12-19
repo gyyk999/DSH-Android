@@ -12,8 +12,11 @@ object VoicePrompt {
     const val MARKER = "\n[voice]"
     const val FULL = MARKER +
         " Voice call: ONE short spoken answer in Chinese, no second version," +
-        " no headings/bullets/labels. Action: 1 brief sentence; simple: 1-2;" +
-        " lookup: 3-5; list: key points. Result first, like a person talking."
+        " no headings/bullets/labels/links. The user already heard a receipt;" +
+        " never narrate process. Confirm only important results (sent/done/" +
+        " failed) in one short sentence; visible navigation needs no report." +
+        " Simple: 1-2 sentences; lookup: brief summary, expand only if asked." +
+        " Keep meaning, drop anything not speakable, sound like a person."
     const val SHORT = MARKER
 
     private val LEGACY = "\n（语音通话中，双通道回复："

@@ -395,12 +395,12 @@ class VoiceCallTextTest {
         assertEquals(2, seq.size)
         assertEquals(VoiceCallText.Quick.OPEN_APP, seq[0].kind)
         assertEquals(VoiceCallText.Quick.COMMENTS, seq[1].kind)
-        assertEquals(listOf("好，正在打开抖音。", "已打开，正在进评论区。", "评论区打开了。"),
+        assertEquals(listOf("好。", "评论区打开了。"),
             VoiceCallText.narrationFor(seq))
-        assertEquals(listOf("好，正在打开抖音。", "已打开。"),
+        assertEquals(listOf("好。", "已打开。"),
             VoiceCallText.narrationFor(VoiceCallText.quickSequence("打开抖音")!!))
         // Single basic ops narrate nothing.
-        assertTrue(VoiceCallText.narrationFor(VoiceCallText.quickSequence("往下滑")!!).isEmpty())
+        assertEquals(listOf("好。"), VoiceCallText.narrationFor(VoiceCallText.quickSequence("往下滑")!!))
         assertEquals(null, VoiceCallText.quickSequence("查一下抖音热榜"))
         // English gate: bursting into English is dropped, DSH/AI stay.
         val gated = VoiceCallText.normalizeForSpeech("好的 this is a long English sentence 我是 DSH 和 AI")

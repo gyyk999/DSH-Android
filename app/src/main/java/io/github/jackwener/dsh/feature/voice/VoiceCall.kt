@@ -862,6 +862,8 @@ class VoiceCallController private constructor(private val appContext: Context) {
         // only the marker (VoicePrompt) -- not the whole prompt per sentence.
         val target = sessionId ?: vm.id
         val suffix = if (instructedSessions.add(target)) VoicePrompt.FULL else VoicePrompt.SHORT
+        // Receipt before acting; the reply itself confirms only what matters.
+        speaker?.announce("好。")
         vm.sendTo(target, text + suffix, now = live.running)
     }
 
@@ -879,22 +881,18 @@ class VoiceCallController private constructor(private val appContext: Context) {
 
     /**
      * Local deterministic router: run a basic-op sequence step by step
-     * (streaming actions), narrating the process briefly. A cancel
+     * (streaming actions), quietly after one receipt. A cancel
      * (generation bump) stops remaining steps at once.
      */
     private fun runSequence(seq: List<VoiceCallText.QuickCommand>): Boolean {
         val gen = cancelGen
+        // Receipt only: one 好, then silent execution. No process narration;
+        // completion is spoken only where it confirms something (app opened,
+        // final step of a combined command). Failure speaks at once.
+        speaker?.announce("好。")
         quickJobs += scope.launch {
             for ((i, step) in seq.withIndex()) {
                 if (gen != cancelGen || !active) return@launch
-                if (step.kind == VoiceCallText.Quick.OPEN_APP)
-                    speaker?.announce("好，正在打开${step.appName}。")
-                else if (i > 0 && step.kind == VoiceCallText.Quick.COMMENTS)
-                    speaker?.announce("已打开，正在进评论区。")
-                else if (i > 0 && step.kind == VoiceCallText.Quick.REPLY)
-                    speaker?.announce("已打开，正在进消息。")
-                else if (i > 0 && step.kind == VoiceCallText.Quick.SEARCH)
-                    speaker?.announce("已打开，正在进搜索。")
                 val t0 = System.currentTimeMillis()
                 if (!runQuick(step)) {
                     note = "没找到入口，你再说一次"

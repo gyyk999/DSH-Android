@@ -305,12 +305,12 @@ object VoiceCallText {
                     items.joinToString("、") { title(it) } + "。" to emptyList()
             steps ->
                 "一共${chineseNumber(items.size.toLong())}步。第一步，${title(items.first())}。" +
-                    "最后一步，${title(items.last())}。中间的在屏幕上，说继续我接着念。" to
+                    "最后一步，${title(items.last())}。要我接着说吗？" to
                     items.drop(1).dropLast(1).map { "$it。" }
             else -> {
                 val shown = items.take(4).map { title(it) }
                 ("主要包括：" + shown.joinToString("；") + "。" +
-                    if (items.size > shown.size) "其余在屏幕上，说继续我接着念。" else "") to
+                    if (items.size > shown.size) "要我接着说吗？" else "") to
                     items.drop(shown.size).map { "$it。" }
             }
         }
@@ -431,7 +431,7 @@ object VoiceCallText {
         if (!spoken.endsWith("。") && !spoken.endsWith("！") && !spoken.endsWith("？") &&
             !spoken.endsWith("!") && !spoken.endsWith("?")) spoken += "。"
         if (remaining.isNotEmpty() && !spoken.endsWith("？") && !spoken.endsWith("?")) {
-            spoken += if (clean.length > 260) "细节在屏幕上，要我展开哪一点？" else "剩下的在屏幕上，说继续我接着念。"
+            spoken += "要我接着说吗？"
         }
         return SpokenPlan(numbersForSpeech(spoken), remaining)
     }
@@ -453,7 +453,7 @@ object VoiceCallText {
         }
         val rest = remaining.drop(kept.size)
         var spoken = kept.joinToString("")
-        if (rest.isNotEmpty() && !spoken.endsWith("？")) spoken += "还要继续吗？"
+        if (rest.isNotEmpty() && !spoken.endsWith("？")) spoken += "要我接着说吗？"
         return SpokenPlan(numbersForSpeech(spoken), rest)
     }
 
@@ -1192,29 +1192,16 @@ object VoiceCallText {
     }
 
     /**
-     * Brief process narration for a local sequence, the way Evan approved:
-     * "打开抖音评论区" -> 好，正在打开抖音。/ 已打开，正在进评论区。/
-     * 评论区打开了。 One short line per step, nothing after done.
-     * Single basic ops stay silent (the action itself is the feedback);
-     * only opening an app / a chain narrates.
+     * Spoken lines for a local sequence: receipt 好 first, silent process,
+     * completion only where it confirms something. Single visible ops
+     * (comments/messages/search/scroll) get the receipt alone.
      */
     fun narrationFor(seq: List<QuickCommand>): List<String> {
-        if (seq.size == 1) {
-            val q = seq[0]
-            return if (q.kind == Quick.OPEN_APP) listOf("好，正在打开${q.appName}。", "已打开。")
-            else emptyList()
-        }
-        val lines = mutableListOf<String>()
-        seq.forEachIndexed { i, q ->
-            when {
-                i == 0 && q.kind == Quick.OPEN_APP -> lines += "好，正在打开${q.appName}。"
-                q.kind == Quick.COMMENTS -> { lines += "已打开，正在进评论区。"; lines += "评论区打开了。" }
-                q.kind == Quick.REPLY -> { lines += "已打开，正在进消息。"; lines += "消息打开了。" }
-                q.kind == Quick.SEARCH -> { lines += "已打开，正在进搜索。"; lines += "搜索打开了。" }
-                else -> lines += q.label + "。"
-            }
-        }
-        return lines
+        if (seq.isEmpty()) return emptyList()
+        if (seq.size == 1)
+            return if (seq[0].kind == Quick.OPEN_APP) listOf("好。", "已打开。")
+            else listOf("好。")
+        return listOf("好。", seq.last().label + "。")
     }
 
     /**
