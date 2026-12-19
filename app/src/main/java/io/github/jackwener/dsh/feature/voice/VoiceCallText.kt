@@ -110,10 +110,67 @@ object VoiceCallText {
     fun isEcho(heard: String, speaking: String): Boolean {
         val h = normalize(heard); val s = normalize(speaking)
         if (h.isEmpty() || s.isEmpty()) return false
+        // One/two-char hearings are user control words （停/下滑/赞） far more
+        // often than echo fragments; a substring hit must not swallow them.
+        // Only an exact match of the whole spoken chunk counts that short.
+        if (h.length <= 2) return h == s
         if (s.contains(h) || h.contains(s)) return true
         val shared = h.count { it in s }
-        return shared.toFloat() / h.length >= 0.8f
+        if (shared.toFloat() / h.length >= 0.8f) return true
+        // Misheard own voice keeps most characters in order
+        // （已打开正在进评论区 -> 已经打开进评论区）: LCS ratio catches it
+        // where substring/shared-char checks miss, while a fresh command
+        // （打开抖音评论区 vs 正在打开抖音， LCS 4/7) stays below the bar.
+        if (h.length >= 4 && lcs(h, s).toFloat() / h.length >= 0.62f) return true
+        return false
     }
+
+    /** Longest common subsequence length (echo check; inputs are short). */
+    private fun lcs(a: String, b: String): Int {
+        var prev = IntArray(b.length + 1)
+        for (i in 1..a.length) {
+            val cur = IntArray(b.length + 1)
+            for (j in 1..b.length) {
+                cur[j] = if (a[i - 1] == b[j - 1]) prev[j - 1] + 1
+                    else maxOf(prev[j], cur[j - 1])
+            }
+            prev = cur
+        }
+        return prev[b.length]
+    }
+
+    // ---- Call phase state machine (anti-flap) ----
+    //
+    // The phase line used to be derived raw from speaking/running flags,
+    // which toggle per TTS chunk and per echo-triggered turn: 朗读中 /
+    // 通话中 / 思考中 / 已停止 jumped several times a second on device.
+    // One phase at a time, held for a minimum dwell; only 需要授权 and
+    // 准备中 preempt instantly. A candidate must also be seen on two
+    // consecutive ticks, so a one-tick flag blip never reaches the screen.
+
+    enum class CallPhase { PREPARING, NEEDS_AUTH, SPEAKING, THINKING, LISTENING }
+
+    fun phaseCandidate(preparing: Boolean, needsAuth: Boolean,
+                       speaking: Boolean, running: Boolean): CallPhase = when {
+        needsAuth -> CallPhase.NEEDS_AUTH
+        preparing -> CallPhase.PREPARING
+        speaking -> CallPhase.SPEAKING
+        running -> CallPhase.THINKING
+        else -> CallPhase.LISTENING
+    }
+
+    /** Next displayed phase. [candidateTicks]: consecutive ticks the candidate has held. */
+    fun stablePhase(current: CallPhase, candidate: CallPhase,
+                    currentSinceMs: Long, nowMs: Long, candidateTicks: Int): CallPhase {
+        if (candidate == current) return current
+        if (candidate == CallPhase.NEEDS_AUTH || candidate == CallPhase.PREPARING) return candidate
+        if (current == CallPhase.NEEDS_AUTH || current == CallPhase.PREPARING) return candidate
+        if (candidateTicks < 2) return current
+        if (nowMs - currentSinceMs < PHASE_DWELL_MS) return current
+        return candidate
+    }
+
+    const val PHASE_DWELL_MS = 900L
 
     // ---- Skydive-style spoken replies: short, spoken, never a read-aloud essay ----
 

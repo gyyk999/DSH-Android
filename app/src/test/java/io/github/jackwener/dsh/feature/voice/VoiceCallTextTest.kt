@@ -111,6 +111,40 @@ class VoiceCallTextTest {
         assertFalse(VoiceCallText.isEcho("打开抖音", "已经打开了微信"))
     }
 
+    @Test fun echoMisheardOwnVoiceAndShortCommandsSurvive() {
+        // Own narration misheard by ASR is still echo (LCS), incl. the
+        // unheard-announcement that used to re-trigger itself.
+        assertTrue(VoiceCallText.isEcho("已经打开进评论区", "已打开，正在进评论区。"))
+        assertTrue(VoiceCallText.isEcho("没听清再说一下", "没听清，你再说一下。"))
+        assertTrue(VoiceCallText.isEcho("评论区打开了", "评论区打开了。"))
+        // Fresh user commands over/after narration are not echo.
+        assertFalse(VoiceCallText.isEcho("打开抖音评论区", "好，正在打开抖音。"))
+        assertFalse(VoiceCallText.isEcho("下滑", "已打开。"))
+        assertFalse(VoiceCallText.isEcho("停", "已停。继续说下一件事就行"))
+        assertFalse(VoiceCallText.isEcho("点赞", "评论区打开了。"))
+    }
+
+    @Test fun callPhaseMachineDoesNotFlap() {
+        val t = VoiceCallText
+        // One-tick candidate blip never reaches the screen.
+        assertEquals(t.CallPhase.SPEAKING, t.stablePhase(
+            t.CallPhase.SPEAKING, t.CallPhase.LISTENING, 0, 5_000, 1))
+        // Minimum dwell: speaking holds even if candidate persists briefly.
+        assertEquals(t.CallPhase.SPEAKING, t.stablePhase(
+            t.CallPhase.SPEAKING, t.CallPhase.LISTENING, 4_600, 5_000, 3))
+        // After dwell + stable candidate, transition happens once.
+        assertEquals(t.CallPhase.LISTENING, t.stablePhase(
+            t.CallPhase.SPEAKING, t.CallPhase.LISTENING, 0, 5_000, 2))
+        // Auth/preparing preempt instantly; leaving them is instant too.
+        assertEquals(t.CallPhase.NEEDS_AUTH, t.stablePhase(
+            t.CallPhase.SPEAKING, t.CallPhase.NEEDS_AUTH, 4_999, 5_000, 1))
+        assertEquals(t.CallPhase.THINKING, t.stablePhase(
+            t.CallPhase.NEEDS_AUTH, t.CallPhase.THINKING, 4_999, 5_000, 1))
+        assertEquals(t.CallPhase.SPEAKING, t.phaseCandidate(false, false, true, true))
+        assertEquals(t.CallPhase.THINKING, t.phaseCandidate(false, false, false, true))
+        assertEquals(t.CallPhase.LISTENING, t.phaseCandidate(false, false, false, false))
+    }
+
     @Test fun voiceScorePrefersQualityThenOffline() {
         // Offline wins unless network is far better (network static/stalls).
         val networkVeryHigh = VoiceCallText.voiceScore("zh-cn-x-network", "zh-CN", 500, 300, true, false)
