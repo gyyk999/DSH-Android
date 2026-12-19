@@ -502,7 +502,7 @@ internal class Mp3StreamPlayer(private val onFirstAudio: () -> Unit) {
                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                     .build(),
             )
-            .setBufferSizeInBytes(maxOf(minBuffer * 2, 16_384))
+            .setBufferSizeInBytes(maxOf(minBuffer, 8_192))
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
         if (created.state != AudioTrack.STATE_INITIALIZED) {
@@ -520,7 +520,9 @@ internal class Mp3StreamPlayer(private val onFirstAudio: () -> Unit) {
 internal class EdgeTtsSession(private val text: String,
     private val voice: String = EdgeTtsProtocol.VOICE,
     private val rate: String = EdgeTtsProtocol.DEFAULT_RATE,
-    private val pitch: String = EdgeTtsProtocol.DEFAULT_PITCH) {
+    private val pitch: String = EdgeTtsProtocol.DEFAULT_PITCH,
+    /** Pipeline mode: chunks go to the sink in order; caller owns playback. */
+    private val sink: ((ByteArray) -> Unit)? = null) {
     private val stopped = AtomicBoolean(false)
     private val socket = AtomicReference<WebSocket?>(null)
     private val player = AtomicReference<Mp3StreamPlayer?>(null)
@@ -552,8 +554,7 @@ internal class EdgeTtsSession(private val text: String,
 
     private suspend fun attempt(onFirstAudio: () -> Unit) = withContext(Dispatchers.IO) {
         val streamPlayer = Mp3StreamPlayer(onFirstAudio)
-        player.set(streamPlayer)
-        streamPlayer.start()
+        if (sink == null) { player.set(streamPlayer); streamPlayer.start() }
         val done = CompletableDeferred<Unit>()
         val failure = AtomicReference<Throwable?>(null)
         val audioReceived = AtomicBoolean(false)
@@ -593,8 +594,9 @@ internal class EdgeTtsSession(private val text: String,
                 try {
                     val audio = EdgeTtsProtocol.binaryAudio(bytes.toByteArray())
                     if (audio != null) {
-                        audioReceived.set(true)
-                        streamPlayer.offer(audio)
+                        val first = !audioReceived.getAndSet(true)
+                        if (sink != null) { sink.invoke(audio); if (first) onFirstAudio() }
+                        else streamPlayer.offer(audio)
                     }
                 } catch (t: Throwable) {
                     failure.compareAndSet(null, t)
@@ -646,19 +648,23 @@ internal class EdgeTtsSession(private val text: String,
             currentCoroutineContext().ensureActive()
             failure.get()?.let { throw it }
             if (!audioReceived.get()) throw IOException("Edge 语音没有返回音频")
-            streamPlayer.markFinished()
-            if (!streamPlayer.finishAndAwait(PLAYBACK_DRAIN_TIMEOUT_MS)) {
-                throw IOException("Edge 语音播放超时")
+            if (sink == null) {
+                streamPlayer.markFinished()
+                if (!streamPlayer.finishAndAwait(PLAYBACK_DRAIN_TIMEOUT_MS)) {
+                    throw IOException("Edge 语音播放超时")
+                }
+                streamPlayer.failure()?.let { throw it }
+                if (!streamPlayer.playedAudio) throw IOException("Edge 语音没有播出声音")
             }
-            streamPlayer.failure()?.let { throw it }
-            if (!streamPlayer.playedAudio) throw IOException("Edge 语音没有播出声音")
         } catch (e: CancellationException) {
             webSocket.cancel()
             streamPlayer.stop()
             throw e
         } catch (t: Throwable) {
             webSocket.cancel()
-            if (!streamPlayer.playedAudio) {
+            if (sink != null) {
+                // pipeline caller decides; playedAudio means chunks reached it
+            } else if (!streamPlayer.playedAudio) {
                 streamPlayer.stop()
             } else {
                 // Speech already started: let buffered audio finish, then report
@@ -667,7 +673,7 @@ internal class EdgeTtsSession(private val text: String,
                 streamPlayer.finishAndAwait(PLAYBACK_DRAIN_TIMEOUT_MS)
             }
             if (t is EdgeTtsException) throw t
-            throw EdgeTtsException(t.message ?: "Edge 语音失败", streamPlayer.playedAudio, t)
+            throw EdgeTtsException(t.message ?: "Edge 语音失败", streamPlayer.playedAudio || (sink != null && audioReceived.get()), t)
         } finally {
             runCatching { webSocket.cancel() }
             socket.compareAndSet(webSocket, null)
@@ -681,7 +687,8 @@ internal class EdgeTtsSession(private val text: String,
         format.parse(value)?.time
     }.getOrNull()
 
-    private companion object {
+    companion object {
+        fun client(): OkHttpClient = CLIENT
         const val HTTP_403 = "HTTP_403"
         const val FIRST_AUDIO_TIMEOUT_MS = 10_000L
         const val TURN_TIMEOUT_MS = 45_000L
@@ -692,5 +699,18 @@ internal class EdgeTtsSession(private val text: String,
             .writeTimeout(5, TimeUnit.SECONDS)
             .pingInterval(20, TimeUnit.SECONDS)
             .build()
+    }
+}
+
+/** Warm DNS/TLS/connection pool while the model is still thinking, so the
+ *  first Edge audio does not pay full connection setup after text lands. */
+internal fun prewarmEdgeConnection() {
+    runCatching {
+        val req = Request.Builder().url("https://speech.platform.bing.com/")
+            .header("User-Agent", EdgeTtsProtocol.USER_AGENT).build()
+        EdgeTtsSession.client().newCall(req).enqueue(object : okhttp3.Callback {
+            override fun onFailure(call: okhttp3.Call, e: IOException) {}
+            override fun onResponse(call: okhttp3.Call, response: Response) { response.close() }
+        })
     }
 }

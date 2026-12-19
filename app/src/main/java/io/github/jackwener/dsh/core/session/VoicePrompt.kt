@@ -15,7 +15,10 @@ object VoicePrompt {
         " no headings/bullets/labels/links. The user already heard a receipt;" +
         " never narrate process. Confirm only important results (sent/done/" +
         " failed) in one short sentence; visible navigation needs no report." +
-        " Simple: 1-2 sentences; lookup: brief summary, expand only if asked." +
+        " Answer the question directly in the first sentence, then a brief" +
+        " summary with a few examples ending in 等 when listing; never list" +
+        " everything, never end by asking whether to continue, never open" +
+        " with 主要包括. Simple: 1-2 sentences; lookup: brief summary." +
         " Keep meaning, drop anything not speakable, sound like a person."
     const val SHORT = MARKER
 

@@ -323,12 +323,11 @@ object VoiceCallText {
                     items.joinToString("、") { title(it) } + "。" to emptyList()
             steps ->
                 "一共${chineseNumber(items.size.toLong())}步。第一步，${title(items.first())}。" +
-                    "最后一步，${title(items.last())}。要我接着说吗？" to
+                    "最后一步，${title(items.last())}。" to
                     items.drop(1).dropLast(1).map { "$it。" }
             else -> {
                 val shown = items.take(4).map { title(it) }
-                ("主要包括：" + shown.joinToString("；") + "。" +
-                    if (items.size > shown.size) "要我接着说吗？" else "") to
+                (shown.joinToString("、") + if (items.size > shown.size) "等。" else "。") to
                     items.drop(shown.size).map { "$it。" }
             }
         }
@@ -447,9 +446,6 @@ object VoiceCallText {
         var spoken = kept.joinToString("")
         if (!spoken.endsWith("。") && !spoken.endsWith("！") && !spoken.endsWith("？") &&
             !spoken.endsWith("!") && !spoken.endsWith("?")) spoken += "。"
-        if (remaining.isNotEmpty() && !spoken.endsWith("？") && !spoken.endsWith("?")) {
-            spoken += "要我接着说吗？"
-        }
         return SpokenPlan(numbersForSpeech(spoken), remaining)
     }
 
@@ -470,7 +466,6 @@ object VoiceCallText {
         }
         val rest = remaining.drop(kept.size)
         var spoken = kept.joinToString("")
-        if (rest.isNotEmpty() && !spoken.endsWith("？")) spoken += "要我接着说吗？"
         return SpokenPlan(numbersForSpeech(spoken), rest)
     }
 

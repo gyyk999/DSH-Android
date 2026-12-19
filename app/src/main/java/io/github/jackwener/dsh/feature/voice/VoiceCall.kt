@@ -80,6 +80,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 /**
@@ -99,6 +101,11 @@ private class Speaker(
 ) {
     private var edgeJob: Job? = null
     private var edgeSession: EdgeTtsSession? = null
+    private var edgeSessions: List<EdgeTtsSession> = emptyList()
+    private var edgePlayer: Mp3StreamPlayer? = null
+    private var lastPrewarmAt = 0L
+    /** Warm Edge connection while model thinks (throttled). */
+    fun prewarm() { if (mouth() != "edge") return; val now = System.currentTimeMillis(); if (now - lastPrewarmAt < 20_000) return; lastPrewarmAt = now; prewarmEdgeConnection() }
     var speaking by mutableStateOf(false)
         private set
     /** Chunk actually playing now, for echo checks. */
@@ -240,28 +247,37 @@ private class Speaker(
             return
         }
         val gen = generation
-        val session = EdgeTtsSession(chunks.joinToString(""))
-        edgeSession = session
+        // First sentence synthesises alone so speech starts fast; the rest
+        // is ONE whole-paragraph session (Xiaoxiao breaks sentences herself)
+        // synthesised concurrently and buffered, then played in order --
+        // no per-chunk gaps, no waiting for the whole reply.
+        val segments = if (chunks.size > 1) listOf(chunks.first(), chunks.drop(1).joinToString("")) else chunks
+        val queues = segments.map { java.util.concurrent.LinkedBlockingQueue<ByteArray?>() }
+        val sessions = segments.mapIndexed { i, seg -> EdgeTtsSession(seg, sink = { queues[i].offer(it) }) }
+        edgeSessions = sessions; edgeSession = sessions.firstOrNull()
+        val player = Mp3StreamPlayer { if (gen == generation) chineseMissing = false }
+        edgePlayer = player; player.start()
         edgeJob = scope.launch {
             try {
-                session.run { if (gen == generation) chineseMissing = false }
+                val jobs = sessions.mapIndexed { i, session -> async(Dispatchers.IO) {
+                    try { session.run {} } finally { queues[i].offer(null) }
+                } }
+                withContext(Dispatchers.IO) {
+                    for (q in queues) {
+                        while (true) { val chunk = q.take() ?: break; if (gen == generation) player.offer(chunk) }
+                    }
+                    player.markFinished(); player.finishAndAwait(35_000)
+                }
+                jobs.forEach { it.await() }
                 if (gen == generation) finishSpeech()
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: EdgeTtsException) {
-                // No silent system-voice substitution: report the reason
-                // so a broken Edge mouth is visible, not masked.
-                if (gen == generation) {
-                    onMouthError(e.message ?: "Edge 语音失败")
-                    finishSpeech()
-                }
+                if (gen == generation) { onMouthError(e.message ?: "Edge 语音失败"); finishSpeech() }
             } catch (t: Throwable) {
-                if (gen == generation) {
-                    onMouthError("Edge 语音失败：${t.message ?: t.javaClass.simpleName}")
-                    finishSpeech()
-                }
+                if (gen == generation) { onMouthError("Edge 语音失败：${t.message ?: t.javaClass.simpleName}"); finishSpeech() }
             } finally {
-                if (gen == generation) { edgeSession = null; edgeJob = null }
+                if (gen == generation) { edgeSession = null; edgeSessions = emptyList(); edgePlayer = null; edgeJob = null }
             }
         }
     }
@@ -305,6 +321,8 @@ private class Speaker(
             for (i in recent.indices) recent[i] = recent[i].first to lastEndedAt
         }
         edgeSession?.stop(); edgeSession = null
+        edgeSessions.forEach { it.stop() }; edgeSessions = emptyList()
+        edgePlayer?.stop(); edgePlayer = null
         edgeJob?.cancel(); edgeJob = null
         waiting = emptyList(); queued.clear()
         queuedTextsState = emptyList(); currentText = ""; speaking = false
@@ -772,7 +790,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
                         // A new user turn -- typed in the composer or spoken -- ends
                         // whatever the previous reply was still saying. This is the
                         // typed-path half of the sync fix; voice barges in on partial.
-                        "user/message" -> { speaker?.stop(); spokenRemaining = emptyList() }
+                        "user/message" -> { speaker?.stop(); speaker?.prewarm(); spokenRemaining = emptyList() }
                         "assistant/message" -> {
                             val text = textOf(e.data.o("message")?.get("content"))
                             if (suppressNextReply) {
