@@ -377,5 +377,18 @@ class VoiceCallTextTest {
         assertTrue(VoiceCallText.isUnclearHeard("那个啥"))
         assertFalse(VoiceCallText.isUnclearHeard("你吃饭了吗"))
         assertFalse(VoiceCallText.isUnclearHeard("打开抖音"))
+        // Fuzzy/contextual extraction: filler and word order vary in speech.
+        assertEquals(2, VoiceCallText.quickSequence("那个打开一下抖音的评论区啊")!!.size)
+        assertEquals(VoiceCallText.Quick.COMMENTS,
+            VoiceCallText.quickSequence("抖音评论区打开一下")!!.last().kind)
+        assertEquals(VoiceCallText.Quick.SWIPE_NEXT,
+            VoiceCallText.quickSequence("往下面滑")!![0].kind)
+        assertEquals(VoiceCallText.Quick.LIKE,
+            VoiceCallText.quickSequence("给我点个赞吧")!![0].kind)
+        assertEquals(null, VoiceCallText.quickSequence("查一下抖音评论区热榜"))
+        // Brief spoken tiers.
+        assertEquals("已打开抖音。", VoiceCallText.spokenReply(
+            "已打开抖音。抖音已在屏幕上成功启动。若遇到登录提示可处理。"))
+        assertTrue(VoiceCallText.isUnclearHeard("那个啥呢"))
     }
 }

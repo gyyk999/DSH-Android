@@ -344,14 +344,25 @@ object VoiceCallText {
         }
         val kept = mutableListOf<String>()
         var used = 0
+        val operationReply = parts.firstOrNull()?.let {
+            listOf("已打开", "已关闭", "已下滑", "已上滑", "已点赞", "打开了", "弄好了", "完成了", "续上了")
+                .any { p -> it.startsWith(p) }
+        } == true
+        val sentenceCap = when {
+            risky -> 5
+            operationReply -> 1
+            clean.length <= 110 -> 2
+            clean.length <= 260 -> 3
+            else -> 5
+        }
         for (part in parts) {
+            if (kept.size >= sentenceCap) break
             if (kept.isNotEmpty() && used + part.length > budget) break
             kept += part; used += part.length
-            if (clean.length > 260 && kept.size >= 5) break
         }
         // A closing question is the turn hand-back; keep it even past budget.
         val last = parts.last()
-        if ((last.endsWith("？") || last.endsWith("?")) && last !in kept && last.length <= 40) kept += last
+        if (!operationReply && (last.endsWith("？") || last.endsWith("?")) && last !in kept && last.length <= 40) kept += last
         val remaining = parts.filter { it !in kept }
         var spoken = kept.joinToString("")
         if (!spoken.endsWith("。") && !spoken.endsWith("！") && !spoken.endsWith("？") &&
@@ -916,6 +927,13 @@ object VoiceCallText {
         "没听清" to "没听清", "听不清" to "听不清",
         "下滑一下" to "下滑", "上滑一下" to "上滑",
         "热榜第一" to "热榜第一", "续个火花" to "续火花",
+        "抖乐" to "抖音", "斗银" to "抖音", "抖银" to "抖音",
+        "评论文" to "评论", "评论曲" to "评论区",
+        "往下面滑" to "往下滑", "往下面划" to "往下滑", "向下面滑" to "往下滑",
+        "往上面滑" to "往上滑", "向上面滑" to "往上滑",
+        "打开一下" to "打开", "点开一下" to "打开", "开启一下" to "打开",
+        "回一下消息" to "回消息", "回复一下消息" to "回消息", "看一下消息" to "回消息",
+        "关掉一下" to "关掉", "关闭一下" to "关闭", "退出一下" to "退出",
     )
 
     /** Fold common ASR mishearings of command words/apps; leaves other text untouched. */
@@ -1038,6 +1056,31 @@ object VoiceCallText {
                     QuickCommand(Quick.OPEN_APP, app, "已打开$app"), step)
             }
         }
+        // Contextual extraction: ASR rarely returns the exact whole command.
+        if (n.length <= 18 && listOf("查", "热榜", "热搜", "为什么", "多少钱", "谁是", "什么是")
+                .none { it in n }) {
+            val app = QUICK_APPS.keys.firstOrNull { it in n }
+            val target = when {
+                "评论" in n -> QuickCommand(Quick.COMMENTS, label = "评论区打开了")
+                "回消息" in n || "回复消息" in n -> QuickCommand(Quick.REPLY, label = "消息打开了")
+                "点赞" in n || "红心" in n -> QuickCommand(Quick.LIKE, label = "已点赞")
+                "往下滑" in n || "下滑" in n || "下一个视频" in n ->
+                    QuickCommand(Quick.SWIPE_NEXT, label = "已下滑")
+                "往上滑" in n || "上滑" in n || "上一个视频" in n ->
+                    QuickCommand(Quick.SWIPE_PREV, label = "已上滑")
+                else -> null
+            }
+            if (target != null) {
+                val opensApp = app != null && listOf("打开", "开启", "进", "去", "开").any { it in n }
+                return if (opensApp) listOf(
+                    QuickCommand(Quick.OPEN_APP, app!!, "已打开$app"), target)
+                else listOf(target)
+            }
+            if (app != null && listOf("打开", "开启", "进", "去", "开").any { it in n })
+                return listOf(QuickCommand(Quick.OPEN_APP, app, "已打开$app"))
+            if (app != null && listOf("关闭", "关掉", "退出", "关").any { it in n })
+                return listOf(QuickCommand(Quick.CLOSE_APP, app, "已关闭$app"))
+        }
         return null
     }
 
@@ -1075,9 +1118,10 @@ object VoiceCallText {
     fun isUnclearHeard(text: String): Boolean {
         val n = normalize(text)
         if (n.isEmpty() || isNoiseUtterance(text)) return true
-        if (hasCommandSignal(n) || STRONG_QUERY.any { it in n }) return false
+        if (quickSequence(text) != null) return false
+        if (STRONG_QUERY.any { it in n }) return false
         if (SIDE_TALK.any { it in n } || NARRATIVE_STARTS.any { n.startsWith(it) }) return false
-        return n.length <= 8 && addressScore(text, engaged = true) < 2
+        return n.length <= 12 && addressScore(text, engaged = true) < 3
     }
 
     // ---- Call island (灵动岛) ----

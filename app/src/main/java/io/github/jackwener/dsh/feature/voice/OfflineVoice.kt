@@ -217,7 +217,7 @@ object OfflineVoice {
                     // -- do not wait out the acoustic trailing silence.
                     // Long/query speech keeps the normal endpoint.
                     val eager = lastText.isNotEmpty() && level < 0.02f &&
-                        System.currentTimeMillis() - partialChangedAt > 220 &&
+                        System.currentTimeMillis() - partialChangedAt > 160 &&
                         (VoiceCallText.quickSequence(lastText) != null ||
                             VoiceCallText.isStopCommand(lastText))
                     if (eager || recognizer.isEndpoint(stream)) {
@@ -282,7 +282,7 @@ object OfflineVoice {
                     joiner = File(d, "joiner-epoch-99-avg-1.int8.onnx").path),
                 tokens = File(d, "tokens.txt").path, numThreads = 4, provider = "cpu"),
             endpointConfig = EndpointConfig(
-                rule1 = EndpointRule(false, 0.7f, 0f), rule2 = EndpointRule(true, 0.35f, 0f), rule3 = EndpointRule(false, 0f, 20f)), // rule2: 说完约0.5s自动确认;短指令在partial上已先执行,不等切句
+                rule1 = EndpointRule(false, 0.7f, 0f), rule2 = EndpointRule(true, 0.28f, 0f), rule3 = EndpointRule(false, 0f, 20f)), // rule2: 说完约0.5s自动确认;短指令在partial上已先执行,不等切句
             enableEndpoint = true, decodingMethod = "greedy_search"))
         val vad = Vad(null, VadModelConfig(
             sileroVadModelConfig = SileroVadModelConfig(model = File(d, "silero_vad.onnx").path, threshold = 0.4f),
