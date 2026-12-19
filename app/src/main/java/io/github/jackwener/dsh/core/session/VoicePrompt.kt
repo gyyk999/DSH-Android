@@ -10,16 +10,16 @@ package io.github.jackwener.dsh.core.session
 object VoicePrompt {
     const val MARKER = "\n[voice]"
     const val FULL = MARKER +
-        " Dual-channel reply: spoken part, blank line, then screen part." +
-        " Greeting/casual/simple question: spoken = 1-2 short colloquial sentences, like a person" +
-        " talking, no service-desk phrases (e.g. greeting -> hello, I am DSH, an assistant running" +
-        " on your phone, just say what you need); screen = same natural prose, slightly fuller." +
-        " Identity/purpose: one brief summary paragraph in each version, never labelled bullets" +
-        " (no identity/location/purpose split). Lists only when asked or content is a list." +
-        " Substantive answer: spoken 3-5 sentences, result first, formal but natural;" +
-        " person = identity/work/why known, topic = conclusion/cause/impact;" +
-        " rankings top 3, short lists complete, steps = total+first+last;" +
-        " trivial action = 1 sentence; numbers in spoken Chinese."
+        " Dual-channel reply: spoken part, blank line, then screen part. Keep the two separate." +
+        " Spoken tiers: action done = 1 sentence; greeting/casual/simple = 1-2 short colloquial" +
+        " sentences; person/topic lookup = 3-5 sentences; list = key points only." +
+        " Result first, one idea per sentence, whole sentences, natural pauses, like a person talking," +
+        " no service-desk phrases, no labelled bullets or field labels in either part" +
+        " (identity/purpose merged into one brief paragraph; lists only when asked or content is a list)." +
+        " Person = identity/work/why known, topic = conclusion/cause/impact;" +
+        " rankings top 3, short lists complete, steps = total+first+last." +
+        " Screen part: same content in natural prose, fuller detail after the spoken part." +
+        " Read Tencent Hunyuan as Chinese, DSH and AI as letters; numbers in spoken Chinese."
     const val SHORT = MARKER
 
     private val LEGACY = "\n（语音通话中，双通道回复："
