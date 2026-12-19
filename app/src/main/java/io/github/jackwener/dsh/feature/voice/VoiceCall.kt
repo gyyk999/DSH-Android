@@ -270,6 +270,9 @@ class VoiceCallController private constructor(private val appContext: Context) {
     private var lastUtterance = ""
     private var callStartedAt = 0L
     private var lastLoudAt = 0L
+    /** Last utterance the intent gate accepted / last reply heard: the engaged window. */
+    private var lastAcceptedAt = 0L
+    private var lastReplyAt = 0L
     private var focusRequest: AudioFocusRequest? = null
     /** Adaptive spoken detail (barge-in shortens, 继续 lengthens), persisted. */
     private var detailScale: Float = appContext.getSharedPreferences("voice_call", Context.MODE_PRIVATE)
@@ -295,7 +298,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
         active = true; minimized = false; note = null; partial = ""; lastHeard = ""; lastReply = ""
         announcedApproval = null
         instructedSessions.clear()
-        callStartedAt = System.currentTimeMillis(); lastLoudAt = 0L
+        callStartedAt = System.currentTimeMillis(); lastLoudAt = 0L; lastAcceptedAt = 0L; lastReplyAt = 0L
         baselineSeq = vm.live.value.events.maxOfOrNull { it.seq } ?: 0L
         speaker = Speaker(appContext, scope)
         VoiceCallService.onHangup = { scope.launch { end() } }
@@ -382,8 +385,12 @@ class VoiceCallController private constructor(private val appContext: Context) {
             while (active) {
                 val live = callLive ?: vm.live.value
                 val now = System.currentTimeMillis()
+                // Side conversation stays silent on the island too: only a
+                // partial that reads as addressed lights the wave / 你说 line.
+                val addressedPartial = if (partial.isNotBlank() &&
+                    VoiceCallText.isAddressedOpening(VoiceCallText.normalize(partial))) partial else ""
                 val userSpeaking = VoiceCallText.isUserSpeaking(
-                    partial, VoiceCallText.isEchoOfAny(partial, speaker?.queuedTexts.orEmpty()),
+                    addressedPartial, VoiceCallText.isEchoOfAny(addressedPartial, speaker?.queuedTexts.orEmpty()),
                     speaking, level, if (lastLoudAt == 0L) Long.MAX_VALUE else now - lastLoudAt)
                 if (userSpeaking) frame++
                 val wave = VoiceCallText.wave(level, frame)
@@ -392,7 +399,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
                 val text = when {
                     live.hasPendingRequest -> "需要你确认，请看屏幕点一下"
                     preparing != null -> preparing!!
-                    userSpeaking && partial.isNotBlank() -> "你说：" + partial.take(40)
+                    userSpeaking && addressedPartial.isNotBlank() -> "你说：" + addressedPartial.take(40)
                     userSpeaking -> "正在听你说话…"
                     note != null -> note!!
                     else -> voiceCallPhase(this@VoiceCallController, live)
@@ -428,7 +435,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
                         "user/message" -> { speaker?.stop(); spokenRemaining = emptyList() }
                         "assistant/message" -> {
                             val text = textOf(e.data.o("message")?.get("content"))
-                            if (text.isNotBlank()) { lastReply = text; spokenRemaining = speaker?.speakReply(text, detailScale).orEmpty() }
+                            if (text.isNotBlank()) { lastReply = text; lastReplyAt = System.currentTimeMillis(); spokenRemaining = speaker?.speakReply(text, detailScale).orEmpty() }
                         }
                         "app/error" -> speaker?.announce("出错了，请看屏幕。")
                     }
@@ -462,11 +469,18 @@ class VoiceCallController private constructor(private val appContext: Context) {
             note = "已停。继续说下一件事就行"
             return
         }
-        if (speaking) {
-            // Hearing our own TTS is not barge-in; anything else is.
-            if (VoiceCallText.isEchoOfAny(text, speaker?.queuedTexts.orEmpty())) return
-            speaker?.stop()
-        }
+        // Hearing our own TTS is not an utterance at all.
+        if (speaking && VoiceCallText.isEchoOfAny(text, speaker?.queuedTexts.orEmpty())) return
+        // Addressed-speech gate: not addressed to DSH = silent. No history
+        // entry, no TTS interruption, no note, no confirmation prompt; a
+        // running task keeps executing undisturbed. Unclear is silent too.
+        val engaged = now - callStartedAt < ENGAGED_MS ||
+            (lastAcceptedAt > 0 && now - lastAcceptedAt < ENGAGED_MS) ||
+            (lastReplyAt > 0 && now - lastReplyAt < ENGAGED_MS) ||
+            spokenRemaining.isNotEmpty()
+        if (VoiceCallText.intentGate(text, busy = live.running || speaking, engaged = engaged) ==
+            VoiceCallText.Gate.IGNORE) return
+        if (speaking) speaker?.stop()
         if (VoiceCallText.looksSensitive(text)) {
             note = "密码/验证码不要语音输入，请在屏幕上自己填"
             speaker?.announce("密码和验证码请自己在屏幕上填。")
@@ -480,7 +494,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
         // instead of becoming a new model turn.
         if (spokenRemaining.isNotEmpty() && VoiceCallText.isContinueCommand(text) && !live.running) {
             adapt(1)
-            lastHeard = text; note = null
+            lastHeard = text; note = null; lastAcceptedAt = now
             val batch = VoiceCallText.continuationBatch(spokenRemaining, VoiceCallText.wantsFullRead(text))
             spokenRemaining = batch.remaining
             speaker?.speakText(batch.spoken)
@@ -488,6 +502,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
         }
         lastHeard = text
         note = null
+        lastAcceptedAt = now
         spokenRemaining = emptyList()
         // Dual-channel instruction: full text once per call/session, then
         // only the marker (VoicePrompt) -- not the whole prompt per sentence.
@@ -525,6 +540,8 @@ class VoiceCallController private constructor(private val appContext: Context) {
     companion object {
         /** Island refresh cadence: wave frames while speaking, near-free signature checks otherwise. */
         private const val ISLAND_TICK_MS = 280L
+        /** After call start / an accepted command / a reply, follow-ups count as addressed. */
+        private const val ENGAGED_MS = 45_000L
         @Volatile private var instance: VoiceCallController? = null
         fun get(context: Context): VoiceCallController =
             instance ?: synchronized(this) {

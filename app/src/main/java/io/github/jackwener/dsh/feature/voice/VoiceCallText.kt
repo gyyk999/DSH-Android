@@ -387,7 +387,13 @@ object VoiceCallText {
     fun isBargeInPartial(partial: String, speakingTexts: List<String>): Boolean {
         val n = normalize(partial)
         if (n.length < 2 || isNoiseUtterance(partial)) return false
-        return speakingTexts.none { isEcho(partial, it) }
+        if (speakingTexts.any { isEcho(partial, it) }) return false
+        // Side conversation over the reply must not cut it off: only speech
+        // that already reads as addressed to DSH (command/query opening,
+        // explicit address, stop) barges in. The full gate re-judges the
+        // finished utterance, so a false start here only costs the tail of
+        // one read-out, never a wrong execution.
+        return isAddressedOpening(n)
     }
 
     /** Echo against everything queued to be read, not just the sentence playing now. */
@@ -668,6 +674,148 @@ object VoiceCallText {
         }
     }
 
+
+    // ---- Addressed-speech gate (anti side-talk) ----
+    //
+    // Evan's rule: speech not addressed to DSH stays silent; speech addressed
+    // to it executes; after he gives a command, his next sentence to someone
+    // else must not disturb the running task. There is no voiceprint or
+    // end-to-end audio model here, so this is a scored text gate over the
+    // ASR result plus call context, biased to silence: an unclear utterance
+    // is ignored (no history entry, no TTS interruption, no confirmation
+    // prompt) and he can simply repeat it as a clear command.
+    //
+    // While a turn runs or a reply is being read (busy), only explicit
+    // commands/queries steer; while idle, a recent exchange (engaged) also
+    // lets medium-confidence follow-ups through. Short screen operations
+    // (下滑/打开评论/点赞) always pass, so continuous control is not killed
+    // by a long pause.
+
+    enum class Gate { EXECUTE, IGNORE }
+
+    /** Imperative openings that read as a command to the phone/assistant. */
+    private val COMMAND_STARTS = listOf(
+        "打开", "开启", "关闭", "关掉", "往下滑", "往上滑", "向下滑", "向上滑", "下滑", "上滑",
+        "左滑", "右滑", "滑动", "翻页", "下一条", "上一条", "下一个", "上一个", "下一首", "上一首",
+        "点开", "点击", "点一下", "点个赞", "点赞", "关注", "取消关注", "收藏", "转发", "打开评论",
+        "看评论", "评论区", "返回", "回来", "回对话", "回聊天", "回到对话", "查一下", "查查", "查",
+        "搜一下", "搜索", "搜", "看一下", "看看", "看热榜", "看热搜", "放一首", "放首", "放歌",
+        "播放", "暂停", "继续播放", "发消息", "发送", "续一下", "续火花", "续", "输入", "截图",
+        "导航", "打车", "下载", "安装", "卸载", "新建", "创建", "写个", "写一篇", "做个", "做一个",
+        "讲讲", "讲一下", "介绍一下", "解释一下", "翻译", "总结", "读一下", "念一下", "换一个",
+        "换一首", "切歌", "调大", "调小", "放大", "缩小", "刷新", "重试", "再来一个", "再来一条",
+        "停在", "进抖音", "进微信", "去抖音", "去微信", "开抖音", "开微信", "开一下",
+    )
+
+    /** Apps / task objects: with a verb anywhere, the sentence is about the phone. */
+    private val TASK_NOUNS = listOf(
+        "抖音", "微信", "支付宝", "淘宝", "京东", "美团", "高德", "百度地图", "网易云", "qq音乐",
+        "热榜", "热搜", "火花", "评论区", "朋友圈", "小红书", "哔哩哔哩", "b站", "知乎", "微博",
+    )
+    private val TASK_VERBS = listOf(
+        "打开", "关", "查", "搜", "看", "点", "滑", "放", "播", "发", "续", "进", "去", "刷", "听",
+    )
+
+    /** Strong question forms, usually aimed at an assistant/search. */
+    private val STRONG_QUERY = listOf(
+        "谁是", "是谁", "什么是", "是什么", "什么意思", "啥意思", "讲的啥", "说的啥", "讲的是什么",
+        "多少钱", "为什么", "怎么回事", "有什么影响", "有什么区别", "区别是什么",
+    )
+    /** Medium question forms: need context or a topic to count. */
+    private val MEDIUM_QUERY = listOf(
+        "怎么样", "怎么办", "什么时候", "在哪里", "在哪", "有什么", "多少", "几号", "星期几",
+        "天气", "新闻", "怎么弄", "怎么用", "如何", "能不能", "可不可以",
+    )
+
+    /** Social / side-conversation markers: talking to a person nearby. */
+    private val SIDE_TALK = listOf(
+        "吃饭了吗", "吃了吗", "你在哪", "你去哪", "你在干嘛", "你干嘛", "你忙吗", "你好吗",
+        "好久不见", "最近怎么样", "你知道吗", "我跟你说", "我告诉你", "你听我说", "你先等",
+        "等我一下", "等我一会", "你等我", "我们一会", "我们去", "我们走", "你回来", "你过来",
+        "你坐", "别闹", "笑死", "真的假的", "你说呢", "对吧", "你说对不对", "你吃饭", "你喝水",
+        "你先去", "你先走", "你慢点", "路上小心", "到家了", "我到家", "你到了吗",
+    )
+
+    /** First-person narrative openings: recounting, not instructing. */
+    private val NARRATIVE_STARTS = listOf(
+        "我昨天", "我刚才", "我今天去", "我觉得", "我认为", "他说", "她说", "他们", "人家",
+        "我妈", "我爸", "我朋友", "我室友", "我同学", "刚才那个", "昨天那个", "上次", "其实我",
+        "反正我", "哎呀我", "我跟他", "我跟她", "我昨天去", "我上次",
+    )
+
+    /** Short continuations that only mean something inside an exchange. */
+    private val CONTINUATIONS = setOf(
+        "继续", "展开", "往下", "下一个", "就这个", "第二个", "第一个", "第三个", "就这样",
+        "不要这个", "换一个", "再来一个", "念全文", "然后呢", "接着说", "详细讲", "展开讲",
+    )
+
+    /** Score how addressed-to-DSH a normalised utterance reads. Higher = execute. */
+    fun addressScore(text: String, engaged: Boolean): Int {
+        val n = normalize(text)
+        if (n.isEmpty()) return -10
+        var score = 0
+        // Explicit address / request framing.
+        if ("dsh" in n || "助手" in n) score += 3
+        if (n.startsWith("帮我") || n.startsWith("你帮我") || n.startsWith("麻烦你") ||
+            n.startsWith("请你") || n.startsWith("给我查") || n.startsWith("给我看") ||
+            n.startsWith("给我讲") || n.startsWith("给我放") || n.startsWith("给我打开")) score += 3
+        if (n.startsWith("我想听") || n.startsWith("我想看") || n.startsWith("我要听") ||
+            n.startsWith("我要看") || n.startsWith("我想查") || n.startsWith("我想搜")) score += 3
+        // Imperative opening (after a polite prefix).
+        val body = n.removePrefix("帮我").removePrefix("你帮我").removePrefix("麻烦你")
+            .removePrefix("请你").removePrefix("请").removePrefix("来")
+        if (COMMAND_STARTS.any { body.startsWith(it) }) score += 3
+        // 把X停了/关了 style screen operation.
+        if (n.startsWith("把") && listOf("停", "关", "打开", "调", "换").any { it in n }) score += 3
+        // Task noun + verb anywhere ("抖音热榜查一下" word order varies in speech).
+        if (TASK_NOUNS.any { it in n } && TASK_VERBS.any { it in n }) score += 2
+        if (STRONG_QUERY.any { it in n }) score += 3
+        else if (MEDIUM_QUERY.any { it in n }) score += 2
+        if (n in CONTINUATIONS) score += if (engaged) 3 else 1
+        // Side-talk / narrative evidence pulls hard the other way.
+        if (SIDE_TALK.any { it in n }) score -= 3
+        if (NARRATIVE_STARTS.any { n.startsWith(it) }) score -= 3
+        if ((n.contains("他") || n.contains("她")) &&
+            listOf("说", "觉得", "去", "来").any { it in n } && score < 3) score -= 2
+        if (n.startsWith("你") && (n.endsWith("吗") || n.endsWith("呢")) &&
+            TASK_NOUNS.none { it in n }) score -= 3
+        if (n.startsWith("我") && score == 0) score -= 2
+        // Long prose with no command/query signal is conversation, not control.
+        if (n.length > 26 && score < 3) score -= 2
+        if (n.length > 44 && score < 3) score -= 1
+        return score
+    }
+
+    /**
+     * The gate itself. [busy] = a turn is running or a reply is being read:
+     * only explicit commands steer, everything else is silent so side talk
+     * cannot disturb the task. [engaged] = call just started or a recent
+     * exchange: medium follow-ups pass. Unclear is always IGNORE.
+     */
+    fun intentGate(text: String, busy: Boolean, engaged: Boolean): Gate {
+        if (isStopCommand(text)) return Gate.EXECUTE
+        val score = addressScore(text, engaged)
+        return when {
+            score >= 3 -> Gate.EXECUTE
+            !busy && engaged && score >= 2 -> Gate.EXECUTE
+            else -> Gate.IGNORE
+        }
+    }
+
+    /** Partial-time check: does this opening already read as addressed to DSH? */
+    fun isAddressedOpening(normalisedPartial: String): Boolean {
+        val n = normalisedPartial
+        if (n.length < 2) return false
+        if (isStopCommand(n)) return true
+        if (SIDE_TALK.any { n.startsWith(it) || it.startsWith(n) && n.length >= 3 }) return false
+        if (NARRATIVE_STARTS.any { n.startsWith(it) }) return false
+        if (listOf("帮我", "你帮我", "dsh", "助手").any { n.startsWith(it) }) return true
+        if (COMMAND_STARTS.any { n.startsWith(it) || it.startsWith(n) }) return true
+        if (STRONG_QUERY.any { it in n }) return true
+        if (n.startsWith("把") && listOf("停", "关", "打开").any { it in n }) return true
+        return false
+    }
+
     // ---- Call island (灵动岛) ----
 
     /** Mic RMS at/above this counts as the user talking (speech RMS runs ~0.05–0.3, room noise far below). */
@@ -688,20 +836,26 @@ object VoiceCallText {
         return level >= LOUD_LEVEL || msSinceLoud in 0..WAVE_HOLD_MS
     }
 
-    private const val WAVE_BARS = "▁▂▃▄▅▆▇█"
+    /**
+     * Thin centred bars by height: centre dot, broken bar, light bar, heavy
+     * bar. Bottom-aligned block glyphs (▁▂▃▄) read as a mosaic on the island;
+     * these read as the slim vertical waveform Evan pointed at.
+     */
+    private const val WAVE_BARS = "·¦│┃"
 
     /**
-     * One frame of the speaking wave for the island chip: 7 block bars, a peak travelling across
-     * them as [frame] advances, taller with [level]. The chip's short text is all a promoted
-     * ongoing notification can animate, so the wave is text re-posted a few times a second.
+     * One frame of the speaking wave for the island chip: 5 slim vertical
+     * bars, a peak travelling across them as [frame] advances, taller with
+     * [level]. The chip's short text is all a promoted ongoing notification
+     * can animate, so the wave is text re-posted a few times a second.
      */
     fun wave(level: Float, frame: Int): String {
         val amp = (level * 3.2f).coerceIn(0.18f, 1f)
         return buildString {
-            for (i in 0 until 7) {
-                val phase = ((i + frame) % 7) / 6f
+            for (i in 0 until 5) {
+                val phase = ((i + frame) % 5) / 4f
                 val shape = 1f - kotlin.math.abs(phase * 2f - 1f)
-                val h = (0.15f + 0.85f * shape * amp).coerceIn(0f, 1f)
+                val h = (0.12f + 0.88f * shape * amp).coerceIn(0f, 1f)
                 append(WAVE_BARS[(h * (WAVE_BARS.length - 1)).toInt().coerceIn(0, WAVE_BARS.length - 1)])
             }
         }

@@ -36,12 +36,14 @@ class VoiceCallTextTest {
     @Test fun islandWave() {
         val quiet = VoiceCallText.wave(0.02f, 0)
         val loud = VoiceCallText.wave(0.3f, 0)
-        assertEquals(7, quiet.length); assertEquals(7, loud.length)
-        assertTrue(quiet.all { it in "▁▂▃▄▅▆▇█" })
+        // Slim centred vertical bars, not bottom-aligned mosaic blocks.
+        assertEquals(5, quiet.length); assertEquals(5, loud.length)
+        assertTrue(quiet.all { it in "·¦│┃" })
+        assertTrue(loud.all { it in "·¦│┃" })
         // Louder voice, taller peak; the peak travels as frames advance.
         assertTrue(loud.max() > quiet.max())
         assertTrue(VoiceCallText.wave(0.2f, 0) != VoiceCallText.wave(0.2f, 1))
-        assertEquals(VoiceCallText.wave(0.2f, 0), VoiceCallText.wave(0.2f, 7))
+        assertEquals(VoiceCallText.wave(0.2f, 0), VoiceCallText.wave(0.2f, 5))
     }
 
     @Test fun islandUserSpeaking() {
@@ -92,6 +94,10 @@ class VoiceCallTextTest {
         val queued = listOf("已经打开微信了。", "正在播放第一首歌。")
         // User asking the next thing over the reply: barge in at partial time.
         assertTrue(VoiceCallText.isBargeInPartial("把歌停了", queued))
+        assertTrue(VoiceCallText.isBargeInPartial("打开评论", queued))
+        // Talking to someone nearby over the reply does not cut it off.
+        assertFalse(VoiceCallText.isBargeInPartial("你吃饭了吗", queued))
+        assertFalse(VoiceCallText.isBargeInPartial("我跟你说个事", queued))
         // Our own voice coming back is not barge-in, whichever queued sentence it matches.
         assertFalse(VoiceCallText.isBargeInPartial("正在播放", queued))
         assertFalse(VoiceCallText.isBargeInPartial("嗯", queued))
@@ -271,5 +277,34 @@ class VoiceCallTextTest {
         val c3 = VoiceCallText.MicConditioner()
         val quiet = c3.process(FloatArray(800) { if (it % 2 == 0) 0.004f else -0.004f })
         assertTrue(quiet.max() < 0.004f)
+    }
+
+    @Test fun intentGateAddressedExecutesSideTalkSilent() {
+        val exec = VoiceCallText.Gate.EXECUTE
+        val ignore = VoiceCallText.Gate.IGNORE
+        // Addressed commands execute in every context, incl. continuous
+        // control after a long pause (not engaged, not busy).
+        for (cmd in listOf("打开抖音", "往下滑", "打开评论", "点个赞", "查一下热榜",
+            "续火花", "帮我打开微信", "回来", "放首歌", "谁是峰哥", "今天天气怎么样")) {
+            assertEquals(cmd, exec, VoiceCallText.intentGate(cmd, busy = false, engaged = false))
+            assertEquals(cmd, exec, VoiceCallText.intentGate(cmd, busy = true, engaged = false))
+        }
+        // Side conversation is silent, busy or idle, engaged or not.
+        for (side in listOf("你吃饭了吗", "我跟你说个事", "你先等我一下", "我们一会去吃饭吧",
+            "我昨天去学校了", "他刚才跟我说他不来了", "你在哪呢", "最近怎么样")) {
+            assertEquals(side, ignore, VoiceCallText.intentGate(side, busy = false, engaged = true))
+            assertEquals(side, ignore, VoiceCallText.intentGate(side, busy = true, engaged = true))
+        }
+        // Evan's scenario: command given, next sentence to someone else while
+        // it executes -- silent, task undisturbed. A steer still gets through.
+        assertEquals(ignore, VoiceCallText.intentGate("你先吃着我马上就好", busy = true, engaged = true))
+        assertEquals(exec, VoiceCallText.intentGate("往下滑", busy = true, engaged = true))
+        assertEquals(exec, VoiceCallText.intentGate("停", busy = true, engaged = false))
+        assertEquals(exec, VoiceCallText.intentGate("等一下", busy = true, engaged = false))
+        // Medium follow-up only inside an exchange; unclear stays silent.
+        assertEquals(exec, VoiceCallText.intentGate("这个多少钱", busy = false, engaged = true))
+        assertEquals(ignore, VoiceCallText.intentGate("嗯就这样吧", busy = false, engaged = false))
+        assertEquals(exec, VoiceCallText.intentGate("继续", busy = false, engaged = true))
+        assertEquals(ignore, VoiceCallText.intentGate("继续", busy = false, engaged = false))
     }
 }
