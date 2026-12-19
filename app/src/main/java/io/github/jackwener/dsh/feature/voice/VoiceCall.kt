@@ -86,14 +86,6 @@ import java.util.Locale
  * One reply at a time: a new reply or user turn replaces queued speech.
  */
 private class Speaker(private val context: Context, private val scope: CoroutineScope) {
-    private val prefs = context.getSharedPreferences("voice_call", Context.MODE_PRIVATE)
-    /** "system" or an Edge voice id; persisted, switchable mid-call. */
-    var ttsVoice: String
-        get() = prefs.getString("tts_voice", EdgeTtsProtocol.VOICE) ?: EdgeTtsProtocol.VOICE
-        set(v) { prefs.edit().putString("tts_voice", v).apply() }
-    var ttsRate: String
-        get() = prefs.getString("tts_rate", EdgeTtsProtocol.DEFAULT_RATE) ?: EdgeTtsProtocol.DEFAULT_RATE
-        set(v) { prefs.edit().putString("tts_rate", v).apply() }
     private var edgeJob: Job? = null
     private var edgeSession: EdgeTtsSession? = null
     var speaking by mutableStateOf(false)
@@ -232,9 +224,9 @@ private class Speaker(private val context: Context, private val scope: Coroutine
         queuedTextsState = chunks
         currentText = chunks.first()
         speaking = true
-        if (ttsVoice != "system") {
+        run {
             val gen = generation
-            val session = EdgeTtsSession(chunks.joinToString("\n"), ttsVoice, ttsRate)
+            val session = EdgeTtsSession(chunks.joinToString("\n"))
             edgeSession = session
             edgeJob = scope.launch {
                 try {
@@ -256,7 +248,6 @@ private class Speaker(private val context: Context, private val scope: Coroutine
             }
             return
         }
-        enqueueOrWait(chunks)
     }
 
     private fun enqueueOrWait(chunks: List<String>) {
@@ -331,20 +322,6 @@ private class Speaker(private val context: Context, private val scope: Coroutine
  */
 @Stable
 class VoiceCallController private constructor(private val appContext: Context) {
-    init {
-        // One-time migration to the bright Xiaoxiao sample Evan picked
-        // (+0% rate; +6Hz pitch is EdgeTtsProtocol.DEFAULT_PITCH). Existing
-        // installs may have the old -5% rate persisted, which would shadow
-        // the new default. Later manual voice/rate switches are untouched.
-        val prefs = appContext.getSharedPreferences("voice_call", Context.MODE_PRIVATE)
-        if (!prefs.getBoolean("tts_bright_xiaoxiao_v1", false)) {
-            prefs.edit()
-                .putString("tts_voice", EdgeTtsProtocol.VOICE)
-                .putString("tts_rate", EdgeTtsProtocol.DEFAULT_RATE)
-                .putBoolean("tts_bright_xiaoxiao_v1", true)
-                .apply()
-        }
-    }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     var active by mutableStateOf(false)
         private set
@@ -369,20 +346,22 @@ class VoiceCallController private constructor(private val appContext: Context) {
     val speaking: Boolean get() = speaker?.speaking == true
     val ttsChineseMissing: Boolean get() = speaker?.chineseMissing == true
 
-    private var session: OfflineVoice.Session? = null
     private var systemSession: SystemVoice? = null
     private var doubaoSession: DoubaoVoice? = null
     private var listenGen = 0
-    /** Recognition engine for the call: "system" (Xiaomi system engine,
-     *  diagnostic default) or "offline" (sherpa). Persisted, switchable
-     *  mid-call from the call page. */
+    /** Recognition engine: only "system" (Xiaomi) or "doubao" (cloud),
+     *  chosen in Settings, never on the call page. Any legacy value
+     *  (offline) migrates to the system engine. */
     var engine by mutableStateOf(
         appContext.getSharedPreferences("voice_call", Context.MODE_PRIVATE)
-            .getString("call_engine", "doubao") ?: "doubao")
+            .getString("call_engine", "system")
+            .takeIf { it == "doubao" } ?: "system")
         private set
-    val engineLabel: String get() = when (engine) {
-        "doubao" -> "豆包云端识别"; "system" -> "小米系统引擎"; else -> "离线本地引擎"
-    }
+    val engineLabel: String get() =
+        if (engine == "doubao") "豆包云端识别" else "小米系统引擎"
+    /** One cross-fallback per call segment, so two failing engines
+     *  cannot bounce between each other forever. */
+    private var fallbackUsed = false
     var doubaoKeyTick by mutableStateOf(0)
         private set
     val hasDoubaoKey: Boolean get() {
@@ -494,7 +473,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
         announcedApproval = null
         instructedSessions.clear()
         callStartedAt = System.currentTimeMillis(); lastLoudAt = 0L; lastAcceptedAt = 0L; lastReplyAt = 0L
-        unheardStreak = 0; phase = VoiceCallText.CallPhase.LISTENING
+        unheardStreak = 0; fallbackUsed = false; phase = VoiceCallText.CallPhase.LISTENING
         phaseSince = callStartedAt; phaseCandidate = null; phaseCandidateTicks = 0
         baselineSeq = vm.live.value.events.maxOfOrNull { it.seq } ?: 0L
         speaker = Speaker(appContext, scope)
@@ -514,80 +493,35 @@ class VoiceCallController private constructor(private val appContext: Context) {
         startListening()
     }
 
-    /** Switch recognition engine mid-call (system <-> offline), persisted. */
-    fun switchEngine() {
-        if (!active) return
-        engine = when (engine) { "doubao" -> "system"; "system" -> "offline"; else -> "doubao" }
+    /** Settings-page engine choice; restarts listening if a call is live. */
+    fun setEngine(value: String) {
+        val next = if (value == "doubao") "doubao" else "system"
+        if (next == engine && active) return
+        engine = next
+        fallbackUsed = false
         appContext.getSharedPreferences("voice_call", Context.MODE_PRIVATE)
             .edit().putString("call_engine", engine).apply()
-        Log.i("VoiceSystemAsr", "switchEngine -> $engine")
-        note = "已切换到$engineLabel"
-        stopListening()
-        partial = ""
-        startListening()
+        if (active) { stopListening(); partial = ""; startListening() }
     }
 
-    /** Read-aloud voice label: Edge voices cycle, then system, persisted. */
-    var ttsTick by mutableStateOf(0)
-        private set
-    val ttsLabel: String get() {
-        ttsTick // recompose on switch
-        val v = speaker?.ttsVoice ?: appContext.getSharedPreferences("voice_call", Context.MODE_PRIVATE)
-            .getString("tts_voice", EdgeTtsProtocol.VOICE)
-        val name = EdgeTtsProtocol.VOICES.firstOrNull { it.second == v }?.first
-        return if (name != null) "Edge·$name" else "系统语音"
-    }
-    val ttsRateLabel: String get() {
-        ttsTick
-        val r = speaker?.ttsRate ?: appContext.getSharedPreferences("voice_call", Context.MODE_PRIVATE)
-            .getString("tts_rate", EdgeTtsProtocol.DEFAULT_RATE)
-        return EdgeTtsProtocol.RATE_PRESETS.firstOrNull { it.first == r }?.second ?: "正常"
-    }
-    fun switchTtsVoice() {
-        val order = EdgeTtsProtocol.VOICES.map { it.second } + "system"
-        val cur = speaker?.ttsVoice ?: order[0]
-        val next = order[(order.indexOf(cur) + 1).mod(order.size)]
-        speaker?.ttsVoice = next
-        appContext.getSharedPreferences("voice_call", Context.MODE_PRIVATE)
-            .edit().putString("tts_voice", next).apply()
-        ttsTick++
-        note = "朗读已切换：$ttsLabel"
-        speaker?.announce("你好，我是这个声音，听着顺耳吗？")
-    }
-    fun switchTtsRate() {
-        val order = EdgeTtsProtocol.RATE_PRESETS.map { it.first }
-        val cur = speaker?.ttsRate ?: EdgeTtsProtocol.DEFAULT_RATE
-        val next = order[(order.indexOf(cur) + 1).mod(order.size)]
-        speaker?.ttsRate = next
-        appContext.getSharedPreferences("voice_call", Context.MODE_PRIVATE)
-            .edit().putString("tts_rate", next).apply()
-        ttsTick++
-        note = "语速：$ttsRateLabel"
-        speaker?.announce("语速调好了，听着顺耳吗？")
-    }
-
+: Edge voices cycle, then system, persisted. */
     private fun stopListening() {
         listenGen++
         systemSession?.stop(); systemSession = null
         doubaoSession?.stop(); doubaoSession = null
-        session?.stop(); session = null
     }
 
     private fun startListening() {
-        when (engine) {
-            "doubao" -> startDoubaoListening()
-            "system" -> startSystemListening()
-            else -> startOfflineListening()
-        }
+        if (engine == "doubao") startDoubaoListening() else startSystemListening()
     }
 
     private fun startDoubaoListening() {
         val key = appContext.getSharedPreferences("voice_call", Context.MODE_PRIVATE)
             .getString("doubao_api_key", "") ?: ""
         if (key.isBlank()) {
-            note = "先点下面填豆包 API Key，已切离线本地识别"
-            engine = "offline"
-            startOfflineListening()
+            note = "还没填豆包 API Key（设置里填），已切小米系统引擎"
+            engine = "system"
+            startSystemListening()
             return
         }
         preparing = "连接豆包云端识别…"
@@ -615,10 +549,16 @@ class VoiceCallController private constructor(private val appContext: Context) {
             override fun onFatal(reason: String) {
                 if (!active || doubaoSession !== dv) return
                 doubaoSession = null
-                engine = "offline"
-                note = reason + "，已切离线本地识别"
-                speaker?.announce("豆包识别没接上，已切离线识别。")
-                startOfflineListening()
+                if (!fallbackUsed) {
+                    fallbackUsed = true
+                    engine = "system"
+                    note = reason + "，已切小米系统引擎"
+                    speaker?.announce("豆包识别没接上，已切系统识别。")
+                    startSystemListening()
+                } else {
+                    note = reason + "（设置里换识别引擎后重试）"
+                    speaker?.announce("识别没接上，去设置里换个引擎再试。")
+                }
             }
         })
     }
@@ -653,46 +593,21 @@ class VoiceCallController private constructor(private val appContext: Context) {
             }
             override fun onFatal(component: android.content.ComponentName?, error: Int) {
                 if (!active || systemSession !== sys) return
-                Log.e("VoiceSystemAsr", "fatal fallback offline component=" +
+                Log.e("VoiceSystemAsr", "fatal component=" +
                     component?.flattenToShortString() + " error=$error " + SystemVoice.errorName(error))
                 systemSession = null
-                engine = "offline"
-                note = "小米系统引擎拒绝（错误 $error ${SystemVoice.errorName(error)}），已切离线本地引擎"
-                speaker?.announce("小米系统引擎没接上，已切离线识别。")
-                startOfflineListening()
+                if (!fallbackUsed && hasDoubaoKey) {
+                    fallbackUsed = true
+                    engine = "doubao"
+                    note = "小米系统引擎拒绝（错误 $error），已切豆包云端识别"
+                    speaker?.announce("系统识别没接上，已切豆包识别。")
+                    startDoubaoListening()
+                } else {
+                    note = "小米系统引擎拒绝（错误 $error ${SystemVoice.errorName(error)}），去设置里切豆包识别"
+                    speaker?.announce("系统识别没接上，去设置里切豆包识别。")
+                }
             }
         })
-    }
-
-    private fun startOfflineListening() {
-        val gen = listenGen
-        jobs += scope.launch(Dispatchers.IO) {
-            runCatching {
-                if (!OfflineVoice.ready(appContext)) {
-                    preparing = "首次使用：下载离线语音模型（约199MB）…"
-                    OfflineVoice.download(appContext) { f -> preparing = "下载离线语音模型 ${(f * 100).toInt()}%" }
-                }
-                if (!active || gen != listenGen) return@launch // hung up / switched engine
-                if (!OfflineVoice.isLoaded()) preparing = "加载离线语音模型…"
-                val s = OfflineVoice.create(appContext)
-                if (!active || gen != listenGen) return@launch
-                session = s
-                preparing = null
-                s.runContinuous(
-                    onReady = { scope.launch { note = null } },
-                    onLevel = { v -> scope.launch {
-                        level = v
-                        if (v >= VoiceCallText.LOUD_LEVEL) lastLoudAt = System.currentTimeMillis()
-                    } },
-                    onPartial = { t -> scope.launch { handlePartial(t) } },
-                    onUtterance = { t -> scope.launch { onUtterance(t) } },
-                    onUnheard = { scope.launch { onUnheard() } })
-            }.onFailure { e ->
-                scope.launch {
-                    if (active) { note = (e.message ?: "语音识别启动失败") + "（挂断后重新点通话重试）"; preparing = null }
-                }
-            }
-        }
     }
 
     /** Partial from either engine: echo gate, instant quick ops, barge-in. */
@@ -1278,53 +1193,6 @@ fun VoiceCallOverlay(call: VoiceCallController, live: SessionLive) {
         }
         Spacer(Modifier.height(20.dp))
         Text(voiceCallPhase(call, live), style = DshType.base16m, color = c.labelPrimary, textAlign = TextAlign.Center)
-        Spacer(Modifier.height(8.dp))
-        Text("识别：" + call.engineLabel + "（点按切换）",
-            Modifier.clip(Radius.sm).background(c.bgLayer2)
-                .pressable({ call.switchEngine() }, Radius.sm)
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            style = DshType.xs13m, color = c.labelSecondary)
-        Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("朗读：" + call.ttsLabel + "（点按切换）",
-                Modifier.clip(Radius.sm).background(c.bgLayer2)
-                    .pressable({ call.switchTtsVoice() }, Radius.sm)
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                style = DshType.xs13m, color = c.labelSecondary)
-            Text("语速：" + call.ttsRateLabel,
-                Modifier.clip(Radius.sm).background(c.bgLayer2)
-                    .pressable({ call.switchTtsRate() }, Radius.sm)
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                style = DshType.xs13m, color = c.labelSecondary)
-        }
-        Spacer(Modifier.height(8.dp))
-        var showKeyDialog by remember { mutableStateOf(false) }
-        Text(if (call.hasDoubaoKey) "豆包 API Key：已填写（点按修改）" else "豆包 API Key：未填写（点按填写）",
-            Modifier.clip(Radius.sm).background(c.bgLayer2)
-                .pressable({ showKeyDialog = true }, Radius.sm)
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            style = DshType.xs13m, color = c.labelSecondary)
-        if (showKeyDialog) {
-            var keyText by remember { mutableStateOf("") }
-            AlertDialog(
-                onDismissRequest = { showKeyDialog = false },
-                title = { Text("豆包 API Key") },
-                text = {
-                    Column {
-                        Text("在火山引擎语音技术控制台开通豆包流式语音识别 2.0 后，复制 API Key 粘贴到这里。只存在本机，不进聊天记录。",
-                            style = DshType.xs13, color = c.labelSecondary)
-                        Spacer(Modifier.height(8.dp))
-                        OutlinedTextField(keyText, { keyText = it }, singleLine = true,
-                            placeholder = { Text("粘贴 API Key") })
-                    }
-                },
-                confirmButton = {
-                    TextButton(onClick = { call.setDoubaoKey(keyText); showKeyDialog = false }) { Text("保存") }
-                },
-                dismissButton = {
-                    TextButton(onClick = { showKeyDialog = false }) { Text("取消") }
-                })
-        }
         Spacer(Modifier.height(12.dp))
         val shown = call.partial.ifBlank { call.lastHeard }
         if (shown.isNotBlank()) Text("你说：$shown", style = DshType.s14, color = c.labelSecondary,

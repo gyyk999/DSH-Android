@@ -268,7 +268,17 @@ private fun GeneralSection(vm: SettingsViewModel) {
             })
         SettingsRow(stringResource(R.string.voice_on_assist), stringResource(R.string.voice_on_assist_desc),
             trailing = { DSwitch(s.voiceOnAssist, { vm.setVoiceOnAssist(it) }) })
-        // Doubao streaming ASR API key: stored only on-device, never in chat.
+        SettingsRow(stringResource(R.string.allow_external_apps), stringResource(R.string.allow_external_apps_desc),
+            trailing = { DSwitch(s.allowExternalApps, { vm.setAllowExternalApps(it) }) })
+    }
+    SettingsGroupTitle("语音通话")
+    SettingsCard {
+        val call = remember { io.github.jackwener.dsh.feature.voice.VoiceCallController.get(context) }
+        SettingsRow("识别引擎", "小米系统引擎或豆包云端识别", divider = false, stacked = true) {
+            Segmented(listOf("小米系统引擎", "豆包云端识别"),
+                if (call.engine == "doubao") 1 else 0,
+                { call.setEngine(if (it == 1) "doubao" else "system") })
+        }
         var showDoubaoKey by remember { mutableStateOf(false) }
         var doubaoKeyTick by remember { mutableStateOf(0) }
         val hasDoubaoKey = remember(doubaoKeyTick) {
@@ -276,7 +286,7 @@ private fun GeneralSection(vm: SettingsViewModel) {
                 .getString("doubao_api_key", "").isNullOrBlank()
         }
         SettingsRow("豆包语音识别 API Key",
-            if (hasDoubaoKey) "已填写，通话识别可切豆包云端" else "未填写，火山引擎开通后粘贴",
+            if (hasDoubaoKey) "已填写" else "未填写，火山引擎开通后粘贴",
             onClick = { showDoubaoKey = true },
             trailing = {
                 DIcon(R.drawable.dsw_chevron_right_outline, size = 14.dp, tint = Dsh.colors.labelTertiary)
@@ -295,8 +305,8 @@ private fun GeneralSection(vm: SettingsViewModel) {
                 },
                 confirmButton = {
                     TextButton(onClick = {
-                        context.getSharedPreferences("voice_call", android.content.Context.MODE_PRIVATE)
-                            .edit().putString("doubao_api_key", keyText.trim()).apply()
+                        io.github.jackwener.dsh.feature.voice.VoiceCallController
+                            .get(context).setDoubaoKey(keyText)
                         doubaoKeyTick++; showDoubaoKey = false
                     }) { Text("保存") }
                 },
@@ -304,8 +314,7 @@ private fun GeneralSection(vm: SettingsViewModel) {
                     TextButton(onClick = { showDoubaoKey = false }) { Text("取消") }
                 })
         }
-        SettingsRow(stringResource(R.string.allow_external_apps), stringResource(R.string.allow_external_apps_desc),
-            trailing = { DSwitch(s.allowExternalApps, { vm.setAllowExternalApps(it) }) })
+        SettingsRow("朗读", "Edge 晓晓 · 自然")
     }
 }
 

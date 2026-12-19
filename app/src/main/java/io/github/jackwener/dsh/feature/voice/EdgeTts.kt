@@ -45,19 +45,12 @@ internal class EdgeTtsException(message: String, val playedAudio: Boolean, cause
     IOException(message, cause)
 
 internal object EdgeTtsProtocol {
-    /** Selectable Edge voices (Evan picks by ear from samples). */
-    val VOICES = listOf(
-        "晓晓" to "zh-CN-XiaoxiaoNeural",
-        "云希" to "zh-CN-YunxiNeural",
-        "晓伊" to "zh-CN-XiaoyiNeural",
-        "云健" to "zh-CN-YunjianNeural",
-    )
+    // Fixed read-aloud voice (Evan, 2026-12-20): Edge Xiaoxiao, natural
+    // rate (-5%) with the bright +6Hz pitch he picked by ear. No voice or
+    // rate options anywhere; system TTS is only the failure fallback.
     const val VOICE = "zh-CN-XiaoxiaoNeural"
-    // Evan picked the bright Xiaoxiao sample by ear: normal rate, +6Hz pitch.
-    // Rate presets remain user-switchable in the call UI.
-    const val DEFAULT_RATE = "+0%"
+    const val DEFAULT_RATE = "-5%"
     const val DEFAULT_PITCH = "+6Hz"
-    val RATE_PRESETS = listOf("-10%" to "稍慢", "-5%" to "自然", "+0%" to "正常", "+5%" to "稍快")
     private const val TRUSTED_CLIENT_TOKEN = "6A5AA1D4EAFF4E9FB37E23D68491D6F4"
     private const val CHROMIUM_FULL_VERSION = "143.0.3650.75"
     private const val CHROMIUM_MAJOR_VERSION = "143"
