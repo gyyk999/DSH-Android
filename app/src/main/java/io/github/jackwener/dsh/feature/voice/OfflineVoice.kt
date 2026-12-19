@@ -216,7 +216,7 @@ object OfflineVoice {
                         // Mis-trigger guard: the recogniser alone hallucinates on noise/TV.
                         // Only an utterance the VAD also heard as speech (or a clearly loud one)
                         // may become a command; segments are drained so they cannot pile up.
-                        val heardSpeech = speechFrames >= 2 || peakLevel >= 0.08f; speechFrames = 0; peakLevel = 0f
+                        val heardSpeech = speechFrames >= 1 || peakLevel >= 0.05f; speechFrames = 0; peakLevel = 0f
                         runCatching { vad.clear() }
                         if (final.isNotEmpty() && heardSpeech) onUtterance(final)
                     }
@@ -261,10 +261,10 @@ object OfflineVoice {
                     joiner = File(d, "joiner-epoch-99-avg-1.int8.onnx").path),
                 tokens = File(d, "tokens.txt").path, numThreads = 4, provider = "cpu"),
             endpointConfig = EndpointConfig(
-                rule1 = EndpointRule(false, 1.0f, 0f), rule2 = EndpointRule(true, 0.5f, 0f), rule3 = EndpointRule(false, 0f, 20f)), // rule2: 说完约0.5s自动确认;短指令在partial上已先执行,不等切句
+                rule1 = EndpointRule(false, 0.7f, 0f), rule2 = EndpointRule(true, 0.35f, 0f), rule3 = EndpointRule(false, 0f, 20f)), // rule2: 说完约0.5s自动确认;短指令在partial上已先执行,不等切句
             enableEndpoint = true, decodingMethod = "greedy_search"))
         val vad = Vad(null, VadModelConfig(
-            sileroVadModelConfig = SileroVadModelConfig(model = File(d, "silero_vad.onnx").path, threshold = 0.5f),
+            sileroVadModelConfig = SileroVadModelConfig(model = File(d, "silero_vad.onnx").path, threshold = 0.4f),
             sampleRate = 16000, numThreads = 1, provider = "cpu"))
         cached = recognizer to vad
         return Session(recognizer, vad)

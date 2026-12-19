@@ -327,5 +327,25 @@ class VoiceCallTextTest {
         assertEquals(null, q("查一下抖音热榜"))
         assertEquals(null, q("你吃饭了吗"))
         assertEquals("打开抖音续火花", VoiceCallText.correctHeard("打开抖阴续花火"))
+        // Basic ops all local, filler-tolerant.
+        assertEquals(VoiceCallText.Quick.SWIPE_NEXT, q("嗯那个往下滑一下吧"))
+        assertEquals(VoiceCallText.Quick.COMMENTS, q("打开评论区"))
+        assertEquals(VoiceCallText.Quick.REPLY, q("回消息"))
+        assertEquals(VoiceCallText.Quick.CLOSE_APP, q("关闭抖音"))
+        assertEquals("抖音", VoiceCallText.quickCommand("关掉抖阴")?.appName)
+        assertEquals(VoiceCallText.Quick.FOLLOW, q("关注"))
+        assertEquals(VoiceCallText.Quick.FAVORITE, q("收藏"))
+        // Cancel phrases stop the running task.
+        assertTrue(VoiceCallText.isStopCommand("不用了"))
+        assertTrue(VoiceCallText.isStopCommand("回去不用了"))
+        assertTrue(VoiceCallText.isStopCommand("算了"))
+        assertFalse(VoiceCallText.isStopCommand("打开抖音"))
+        // Speech numbers: fraction / negative / ratio / date / decimal.
+        assertEquals("二分之一", VoiceCallText.numbersForSpeech("1/2"))
+        assertEquals("负五度", VoiceCallText.numbersForSpeech("-5度"))
+        assertEquals("三十比二十", VoiceCallText.numbersForSpeech("30:20"))
+        assertTrue(VoiceCallText.numbersForSpeech("2026-12-19凌晨").startsWith("二零二六年十二月十九日"))
+        assertEquals("七点零级", VoiceCallText.numbersForSpeech("7.0级"))
+        assertEquals("百分之八十二点五", VoiceCallText.numbersForSpeech("82.5%"))
     }
 }

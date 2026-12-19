@@ -275,6 +275,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
     private var lastAcceptedAt = 0L
     /** Quick command already fired from a partial; its final must not fire again. */
     private var fastPartialText = ""
+    private var fastPartialAt = 0L
     private var fastFinalSkipText = ""
     private var fastFinalSkipAt = 0L
     private var lastReplyAt = 0L
@@ -342,10 +343,15 @@ class VoiceCallController private constructor(private val appContext: Context) {
                         // TTS and a pending approval card block it; side talk
                         // never matches a whole-utterance quick command.
                         val quick = VoiceCallText.quickCommand(partial)
-                        if (quick != null && VoiceCallText.normalize(partial) != fastPartialText &&
+                        if (quick != null && (VoiceCallText.normalize(partial) != fastPartialText ||
+                                System.currentTimeMillis() - fastPartialAt > 900) &&
                             !(speaking && VoiceCallText.isEchoOfAny(partial, speaker?.queuedTexts.orEmpty())) &&
                             callLive?.hasPendingRequest != true) {
                             fastPartialText = VoiceCallText.normalize(partial)
+                            fastPartialAt = System.currentTimeMillis()
+                            // A new basic op cancels whatever the model was
+                            // still doing (e.g. hunting how to close Douyin).
+                            if (callLive?.running == true) vm?.stop()
                             fastFinalSkipText = fastPartialText
                             fastFinalSkipAt = System.currentTimeMillis()
                             if (speaking) speaker?.stop()
@@ -354,7 +360,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
                         }
                         // 停 heard mid-sentence interrupts at once, without
                         // waiting for the endpoint silence.
-                        if (VoiceCallText.isStopCommand(t) && speaking) onUtterance(t)
+                        if (VoiceCallText.isStopCommand(VoiceCallText.correctHeard(t))) onUtterance(t)
                         // Any real speech over the reply stops the reply NOW, not at
                         // the endpoint: asking the next question must not compete
                         // with the previous answer still being read.
@@ -528,6 +534,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
         // Instant screen ops that arrived as a final (partial missed):
         // run locally, no model turn, stay in the current app.
         VoiceCallText.quickCommand(text)?.let { quick ->
+            if (live.running) vm.stop()
             if (runQuick(quick)) {
                 lastHeard = text; lastAcceptedAt = now; spokenRemaining = emptyList()
                 return
@@ -556,15 +563,28 @@ class VoiceCallController private constructor(private val appContext: Context) {
         val svc = DshAccessibilityService.instance
         val dm = appContext.resources.displayMetrics
         val w = dm.widthPixels.toFloat(); val h = dm.heightPixels.toFloat()
-        fun tapNode(vararg words: String): Boolean {
-            if (svc == null) return false
-            val snap = runCatching { svc.snapshot() }.getOrNull() ?: return false
-            val hit = snap.elements.withIndex().firstOrNull { (_, e) ->
-                val label = listOfNotNull(e.text, e.desc).joinToString(" ")
-                words.any { it in label } && e.x > w * 0.55f
-            } ?: return false
-            scope.launch(Dispatchers.IO) { svc.tap(hit.value.x.toFloat(), hit.value.y.toFloat()) }
+        // Node search runs off-main (a full snapshot on the main thread was
+        // the visible lag on 评论/点赞); known video-app rail positions are
+        // the instant fallback when no labelled node is found.
+        fun tapNode(fallback: Pair<Float, Float>?, rightSideOnly: Boolean = true, vararg words: String): Boolean {
+            if (svc == null && fallback == null) return false
+            scope.launch(Dispatchers.IO) {
+                val hit = svc?.let { runCatching { it.snapshot() }.getOrNull() }?.elements
+                    ?.firstOrNull { e ->
+                        val label = listOfNotNull(e.text, e.desc).joinToString(" ")
+                        words.any { it in label } && (!rightSideOnly || e.x > w * 0.55f)
+                    }
+                when {
+                    hit != null && svc != null -> svc.tap(hit.x.toFloat(), hit.y.toFloat())
+                    fallback != null && svc != null -> svc.tap(w * fallback.first, h * fallback.second, 40)
+                    else -> scope.launch { note = "没找到入口，你再说一次" }
+                }
+            }
             return true
+        }
+        fun tapAt(x: Float, y: Float): Boolean {
+            if (svc == null) return false
+            scope.launch(Dispatchers.IO) { svc.tap(w * x, h * y, 40) }; return true
         }
         val fg = DshAccessibilityService.foregroundPackage.value
         val videoApp = fg in setOf("com.ss.android.ugc.aweme", "tv.danmaku.bili", "com.xingin.xhs")
@@ -576,6 +596,18 @@ class VoiceCallController private constructor(private val appContext: Context) {
                     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     runCatching { appContext.startActivity(intent) }.isSuccess
                 }
+            }
+            VoiceCallText.Quick.CLOSE_APP -> {
+                // Home at once + kill background process: no model hunt for
+                // how to close, no recents swipe dance.
+                val pkg = VoiceCallText.QUICK_APPS[quick.appName] ?: fg
+                val homed = svc?.performGlobalAction(
+                    android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME) == true
+                if (pkg != null) runCatching {
+                    appContext.getSystemService(android.app.ActivityManager::class.java)
+                        ?.killBackgroundProcesses(pkg)
+                }
+                homed || pkg != null
             }
             VoiceCallText.Quick.VOLUME_UP, VoiceCallText.Quick.VOLUME_DOWN -> {
                 val am = appContext.getSystemService(AudioManager::class.java)
@@ -589,10 +621,10 @@ class VoiceCallController private constructor(private val appContext: Context) {
             else -> {
                 if (svc == null) false else when (quick.kind) {
                     // "往下滑" = next video: finger swipes up. 220 ms, centre column.
-                    VoiceCallText.Quick.SWIPE_NEXT -> { scope.launch(Dispatchers.IO) { svc.swipe(w * 0.5f, h * 0.72f, w * 0.5f, h * 0.28f, 220) }; true }
-                    VoiceCallText.Quick.SWIPE_PREV -> { scope.launch(Dispatchers.IO) { svc.swipe(w * 0.5f, h * 0.28f, w * 0.5f, h * 0.72f, 220) }; true }
-                    VoiceCallText.Quick.SWIPE_LEFT -> { scope.launch(Dispatchers.IO) { svc.swipe(w * 0.82f, h * 0.5f, w * 0.18f, h * 0.5f, 220) }; true }
-                    VoiceCallText.Quick.SWIPE_RIGHT -> { scope.launch(Dispatchers.IO) { svc.swipe(w * 0.18f, h * 0.5f, w * 0.82f, h * 0.5f, 220) }; true }
+                    VoiceCallText.Quick.SWIPE_NEXT -> { scope.launch(Dispatchers.IO) { svc.swipe(w * 0.5f, h * 0.75f, w * 0.5f, h * 0.25f, 160) }; true }
+                    VoiceCallText.Quick.SWIPE_PREV -> { scope.launch(Dispatchers.IO) { svc.swipe(w * 0.5f, h * 0.25f, w * 0.5f, h * 0.75f, 160) }; true }
+                    VoiceCallText.Quick.SWIPE_LEFT -> { scope.launch(Dispatchers.IO) { svc.swipe(w * 0.82f, h * 0.5f, w * 0.18f, h * 0.5f, 160) }; true }
+                    VoiceCallText.Quick.SWIPE_RIGHT -> { scope.launch(Dispatchers.IO) { svc.swipe(w * 0.18f, h * 0.5f, w * 0.82f, h * 0.5f, 160) }; true }
                     VoiceCallText.Quick.BACK, VoiceCallText.Quick.CLOSE_COMMENTS ->
                         svc.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
                     VoiceCallText.Quick.HOME ->
@@ -601,13 +633,28 @@ class VoiceCallController private constructor(private val appContext: Context) {
                         svc.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_RECENTS)
                     VoiceCallText.Quick.SCREENSHOT ->
                         svc.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT)
-                    VoiceCallText.Quick.LIKE -> tapNode("点赞", "赞") || if (videoApp) {
-                        // Douyin/Bilibili double-tap likes; only in video apps.
+                    VoiceCallText.Quick.LIKE -> if (videoApp) {
+                        // Instant double-tap; no snapshot scan first.
                         scope.launch(Dispatchers.IO) {
-                            svc.tap(w * 0.5f, h * 0.45f, 40); kotlinx.coroutines.delay(90); svc.tap(w * 0.5f, h * 0.45f, 40)
+                            svc.tap(w * 0.5f, h * 0.45f, 40); kotlinx.coroutines.delay(80); svc.tap(w * 0.5f, h * 0.45f, 40)
                         }; true
-                    } else false
-                    VoiceCallText.Quick.COMMENTS -> tapNode("评论")
+                    } else tapNode(null, true, "点赞", "赞")
+                    VoiceCallText.Quick.COMMENTS ->
+                        tapNode(if (fg == "com.ss.android.ugc.aweme") 0.92f to 0.68f else null, true, "评论")
+                    VoiceCallText.Quick.REPLY ->
+                        tapNode(if (fg == "com.ss.android.ugc.aweme") 0.72f to 0.965f else null, false, "消息", "回复")
+                    VoiceCallText.Quick.FOLLOW ->
+                        tapNode(if (fg == "com.ss.android.ugc.aweme") 0.92f to 0.535f else null, true, "关注")
+                    VoiceCallText.Quick.FAVORITE ->
+                        tapNode(if (fg == "com.ss.android.ugc.aweme") 0.92f to 0.775f else null, true, "收藏")
+                    VoiceCallText.Quick.SHARE ->
+                        tapNode(if (fg == "com.ss.android.ugc.aweme") 0.92f to 0.865f else null, true, "分享")
+                    VoiceCallText.Quick.REFRESH -> {
+                        scope.launch(Dispatchers.IO) { svc.swipe(w * 0.5f, h * 0.30f, w * 0.5f, h * 0.62f, 180) }; true
+                    }
+                    VoiceCallText.Quick.TAP_CENTER -> tapAt(0.5f, 0.45f)
+                    VoiceCallText.Quick.SEARCH ->
+                        tapNode(if (fg == "com.ss.android.ugc.aweme") 0.92f to 0.055f else null, false, "搜索")
                     VoiceCallText.Quick.PLAY_PAUSE -> if (videoApp) {
                         scope.launch(Dispatchers.IO) { svc.tap(w * 0.5f, h * 0.45f, 40) }; true
                     } else false

@@ -10,6 +10,9 @@ object VoiceCallText {
     private val STOP_WORDS = listOf(
         "停", "停下", "停一下", "停止", "等一下", "等等", "别说了", "别动了", "别动",
         "不要了", "取消", "打住", "住手", "stop", "wait", "cancel",
+        "不用了", "不用啦", "算了", "算啦", "算了吧", "别弄了", "别找了", "别关了",
+        "不用关了", "不要关", "别关", "先别", "不用管了", "回去不用了", "不用了不用了",
+        "停停停", "别做了", "不做了", "先停一下", "取消吧",
     )
 
     /** Lowercase, drop punctuation/space so "停！" and "等 一下" still match. */
@@ -25,6 +28,10 @@ object VoiceCallText {
         val n = normalize(text)
         if (n.isEmpty()) return false
         if (n in STOP_WORDS) return true
+        // "回去不用了" / "算了别关了": a cancel phrase anywhere in a short
+        // utterance cancels the running task, even after a direction word.
+        if (n.length <= 10 && listOf("不用了", "不用啦", "算了", "算啦", "别弄了", "别找了",
+                "不用关了", "别关了", "不用管了").any { it in n }) return true
         return n.length <= 6 && STOP_WORDS.any { n.startsWith(it) }
     }
 
@@ -200,8 +207,8 @@ object VoiceCallText {
         if (items.size < 3) return null
         fun title(item: String): String {
             var t = item.substringBefore(" —").substringBefore("—").substringBefore(" - ")
-            t = t.replace(Regex("[（(][^）)]*[）)]"), "").trim().trimEnd('，', '、', '：', ':')
-            return if (t.length > 30) t.take(30).trimEnd('，', '、') else t
+            t = t.replace(Regex("[（(](?:[a-zA-Z0-9_.\-/]{4,})[）)]"), "").trim().trimEnd('，', '、', '：', ':')
+            return if (t.length > 60) t.take(60).trimEnd('，', '、') else t
         }
         val ranking = listOf("热榜", "热搜", "榜单", "排行榜", "排名", "热度").any { md.contains(it) }
         val choice = listOf("选哪个", "选一个", "哪个好", "选项", "方案").any { md.contains(it) }
@@ -297,7 +304,7 @@ object VoiceCallText {
         // commas, which silently ate every breath pause in the reply.
         clean = clean.replace(Regex("[\\uD83C-\\uDBFF][\\uDC00-\\uDFFF]|[\\u2600-\\u27BF\\uFE0F]"), "")
             .replace("→", "到").replace("~", "到")
-            .replace(Regex("[（(][^）)]*[）)]"), "")
+            .replace(Regex("[（(](?:[a-zA-Z0-9_.\-/]{4,})[）)]"), "")
             .replace(Regex("\\s+"), " ").trim()
         val parts = sentences(clean)
             .filterNot { part -> META_LEADS.any { part.startsWith(it) } }
@@ -469,7 +476,8 @@ object VoiceCallText {
     }
 
     private fun decimalWords(intPart: String, fracPart: String): String =
-        chineseNumber(intPart.toLong()) + "点" + digitByDigit(fracPart)
+        (intPart.toLongOrNull()?.let { chineseNumber(it) } ?: digitByDigit(intPart)) +
+            "点" + digitByDigit(fracPart)
 
     /** Rewrite digits as spoken Chinese: dates, times, decimals, percents, quantities. */
     fun numbersForSpeech(text: String): String {
@@ -489,6 +497,9 @@ object VoiceCallText {
         }
         // Time: 14:30 -> 十四点三十分, 14:05 -> 十四点零五分, 14:00 -> 十四点整.
         s = Regex("(?<!\\d)(\\d{1,2}):(\\d{2})(?::(\\d{2}))?(?!\\d)").replace(s) { m ->
+            if (m.groupValues[1].toInt() > 23 || m.groupValues[2].toInt() > 59)
+                return@replace chineseNumber(m.groupValues[1].toLong()) + "比" +
+                    chineseNumber(m.groupValues[2].toLong())
             val h = chineseNumber(m.groupValues[1].toLong()); val min = m.groupValues[2].toInt()
             val base = when {
                 min == 0 -> h + "点整"
@@ -498,6 +509,12 @@ object VoiceCallText {
             if (m.groupValues[3].isEmpty()) base
             else base + chineseNumber(m.groupValues[3].toLong()) + "秒"
         }
+        // Fraction: 1/2 -> 二分之一 (not 一，二). Dates already consumed above.
+        s = Regex("(?<!\\d)(\\d{1,3})/(\\d{1,3})(?!\\d)").replace(s) { m ->
+            chineseNumber(m.groupValues[2].toLong()) + "分之" + chineseNumber(m.groupValues[1].toLong())
+        }
+        // Negative quantity: -5度 -> 零下五度 handled by sign word, minus not dropped.
+        s = Regex("(?<![\\d.])-(\\d+(?:\\.\\d+)?)").replace(s) { m -> "负" + m.groupValues[1] }
         // Percent before plain decimals: 82.5% -> 百分之八十二点五.
         s = Regex("(\\d+)(?:\\.(\\d+))?\\s*[%％]").replace(s) { m ->
             "百分之" + if (m.groupValues[2].isEmpty()) chineseNumber(m.groupValues[1].toLong())
@@ -517,7 +534,7 @@ object VoiceCallText {
         s = Regex("\\d{7,}").replace(s) { digitByDigit(it.value) }
         // Plain quantities; 二 before a measure word is 两 (两个, 两天).
         s = Regex("\\d+").replace(s) { m ->
-            val v = m.value.toLong()
+            val v = m.value.toLongOrNull() ?: return@replace digitByDigit(m.value)
             val next = s.getOrNull(m.range.last + 1)
             if (v == 2L && next != null && next in "个位次数首条张台部件种天年月日分秒倍人") "两"
             else chineseNumber(v)
@@ -663,7 +680,7 @@ object VoiceCallText {
                 out[i] = y; energy += y * y
             }
             val rms = kotlin.math.sqrt(energy / maxOf(1, samples.size)).toFloat()
-            val gate = if (rms < 0.006f) 0.3f else 1f
+            val gate = if (rms < 0.003f) 0.5f else 1f
             for (i in out.indices) {
                 var v = out[i] * gate
                 if (v > 0.9f) v = 0.9f + (v - 0.9f) * 0.2f
@@ -708,6 +725,7 @@ object VoiceCallText {
         "滑一下", "划一下", "往下翻", "往上翻", "翻一下", "刷一下", "刷抖音", "滚一下",
         "关评论", "关掉评论", "退出", "回桌面", "回到桌面", "音量", "声音调", "截屏", "截图",
         "上一个视频", "下一个视频", "双击", "长按", "快进", "快退", "全屏", "退出全屏",
+        "回消息", "回复消息", "看消息", "关闭抖音", "关掉抖音", "退出抖音", "不用了", "算了",
     )
 
     /** Apps / task objects: with a verb anywhere, the sentence is about the phone. */
@@ -862,6 +880,12 @@ object VoiceCallText {
         "下一个是频" to "下一个视频", "上一个是频" to "上一个视频",
         "小红数" to "小红书", "哔哩哔哩" to "哔哩哔哩", "比站" to "b站",
         "高得地图" to "高德地图", "支负宝" to "支付宝", "淘包" to "淘宝",
+        "下花" to "下滑", "上花" to "上滑", "往下花" to "往下滑", "往上花" to "往上滑",
+        "平伦" to "评论", "评伦" to "评论", "打开评论区" to "打开评论",
+        "点个小红心" to "点赞", "小红心" to "点赞", "点攒" to "点赞",
+        "回消西" to "回消息", "回信息" to "回消息", "回复信息" to "回消息",
+        "关比" to "关闭", "关调" to "关掉", "不用啦" to "不用了", "算啦" to "算了",
+        "关住" to "关注", "收仓" to "收藏", "分想" to "分享", "刷星" to "刷新",
     )
 
     /** Fold common ASR mishearings of command words/apps; leaves other text untouched. */
@@ -873,7 +897,8 @@ object VoiceCallText {
 
     enum class Quick { SWIPE_NEXT, SWIPE_PREV, SWIPE_LEFT, SWIPE_RIGHT, BACK, HOME,
         RECENTS, LIKE, COMMENTS, CLOSE_COMMENTS, PLAY_PAUSE, VOLUME_UP, VOLUME_DOWN,
-        SCREENSHOT, OPEN_APP }
+        SCREENSHOT, OPEN_APP, CLOSE_APP, REPLY, FOLLOW, FAVORITE, SHARE, REFRESH,
+        TAP_CENTER, SEARCH }
 
     data class QuickCommand(val kind: Quick, val appName: String = "", val label: String)
 
@@ -898,10 +923,19 @@ object VoiceCallText {
      */
     fun quickCommand(text: String): QuickCommand? {
         var n = normalize(correctHeard(text))
-        for (pre in listOf("帮我", "你帮我", "麻烦你", "请你", "请", "来", "给我", "把")) {
-            if (n.startsWith(pre)) { n = n.removePrefix(pre); break }
+        // Filler / framing around a short op must not push it to the model:
+        // "嗯那个往下滑一下吧" is still just 下滑. Strip repeatedly.
+        var stripped = true
+        while (stripped) {
+            stripped = false
+            for (pre in listOf("帮我", "你帮我", "麻烦你", "请你", "请", "来", "给我", "把",
+                    "嗯", "啊", "那个", "就是", "然后", "再", "快", "继续", "你", "抖音里", "抖音")) {
+                if (n.length > pre.length && n.startsWith(pre)) { n = n.removePrefix(pre); stripped = true; break }
+            }
+            for (suf in listOf("一下", "吧", "啊", "呀", "呢", "了", "一下吧")) {
+                if (n.length > suf.length && n.endsWith(suf)) { n = n.removeSuffix(suf); stripped = true; break }
+            }
         }
-        n = n.removeSuffix("一下").removeSuffix("吧").removeSuffix("啊").removeSuffix("呀")
         if (n.isEmpty() || n.length > 12) return null
         // Collapse repeats: 下滑下滑 -> 下滑 (one swipe per utterance; say it again to repeat).
         for (w in listOf("往下滑", "往上滑", "下滑", "上滑", "下一个", "上一个")) {
@@ -909,7 +943,8 @@ object VoiceCallText {
         }
         return when (n) {
             "往下滑", "下滑", "向下滑", "往下翻", "下翻", "下一个", "下一个视频", "刷下一个",
-            "翻页", "往下", "向下" -> QuickCommand(Quick.SWIPE_NEXT, label = "已下滑")
+            "翻页", "往下", "向下", "滑", "划", "刷", "翻", "滑一下", "划一下", "刷一下", "翻一下",
+            "下一个吧" -> QuickCommand(Quick.SWIPE_NEXT, label = "已下滑")
             "往上滑", "上滑", "向上滑", "往上翻", "上翻", "上一个", "上一个视频", "往上", "向上" ->
                 QuickCommand(Quick.SWIPE_PREV, label = "已上滑")
             "左滑", "往左滑" -> QuickCommand(Quick.SWIPE_LEFT, label = "已左滑")
@@ -917,16 +952,33 @@ object VoiceCallText {
             "返回", "退回去", "回去" -> QuickCommand(Quick.BACK, label = "已返回")
             "回桌面", "回到桌面", "回主页", "桌面" -> QuickCommand(Quick.HOME, label = "已回桌面")
             "最近任务", "多任务" -> QuickCommand(Quick.RECENTS, label = "已打开最近任务")
-            "点个赞", "点赞", "赞一个", "双击点赞" -> QuickCommand(Quick.LIKE, label = "已点赞")
-            "打开评论", "看评论", "评论区", "点开评论" -> QuickCommand(Quick.COMMENTS, label = "已打开评论")
+            "点个赞", "点赞", "赞一个", "双击点赞", "赞", "给个赞", "红心" -> QuickCommand(Quick.LIKE, label = "已点赞")
+            "打开评论", "看评论", "评论区", "点开评论", "评论", "点评论", "看下评论", "打开评论区" ->
+                QuickCommand(Quick.COMMENTS, label = "已打开评论")
+            "回消息", "回复消息", "打开消息", "看消息", "消息", "回个消息", "回复" ->
+                QuickCommand(Quick.REPLY, label = "已打开消息")
+            "关注", "点关注", "关注他", "关注她" -> QuickCommand(Quick.FOLLOW, label = "已关注")
+            "收藏", "点收藏" -> QuickCommand(Quick.FAVORITE, label = "已收藏")
+            "分享", "点分享" -> QuickCommand(Quick.SHARE, label = "已打开分享")
+            "刷新" -> QuickCommand(Quick.REFRESH, label = "已刷新")
+            "点一下", "点击", "点屏幕", "点中间" -> QuickCommand(Quick.TAP_CENTER, label = "已点击")
+            "搜索", "打开搜索", "点搜索" -> QuickCommand(Quick.SEARCH, label = "已打开搜索")
             "关评论", "关掉评论", "关闭评论" -> QuickCommand(Quick.CLOSE_COMMENTS, label = "已关评论")
             "暂停", "播放", "暂停播放", "继续播放" -> QuickCommand(Quick.PLAY_PAUSE, label = "已切换播放")
             "音量调大", "调大音量", "声音大一点", "大声点" -> QuickCommand(Quick.VOLUME_UP, label = "音量已调大")
             "音量调小", "调小音量", "声音小一点", "小声点" -> QuickCommand(Quick.VOLUME_DOWN, label = "音量已调小")
             "截图", "截屏" -> QuickCommand(Quick.SCREENSHOT, label = "已截图")
             else -> {
-                val app = QUICK_APPS.keys.firstOrNull { n == "打开$it" || n == "开启$it" || n == "进$it" || n == "去$it" || n == "开$it" }
-                if (app != null) QuickCommand(Quick.OPEN_APP, app, "已打开$app") else null
+                val open = QUICK_APPS.keys.firstOrNull { n == "打开$it" || n == "开启$it" || n == "进$it" || n == "去$it" || n == "开$it" }
+                val close = QUICK_APPS.keys.firstOrNull {
+                    n == "关闭$it" || n == "关掉$it" || n == "退出$it" || n == "关$it" || n == "把$it关掉" || n == "把$it关闭"
+                }
+                when {
+                    open != null -> QuickCommand(Quick.OPEN_APP, open, "已打开$open")
+                    close != null -> QuickCommand(Quick.CLOSE_APP, close, "已关闭$close")
+                    n == "关闭" || n == "退出" || n == "关掉" -> QuickCommand(Quick.CLOSE_APP, "", "已关闭")
+                    else -> null
+                }
             }
         }
     }
