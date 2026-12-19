@@ -459,11 +459,6 @@ fun Composer(
     )
 }
 
-private fun effortDesc(e: Effort) = when (e) {
-    Effort.Off -> R.string.effort_off_desc; Effort.Low -> R.string.effort_low_desc
-    Effort.High -> R.string.effort_high_desc; Effort.Max -> R.string.effort_max_desc
-}
-
 /** Composer chip: height 28, R8, 13/20 weight 500 secondary, 14 dp icon + chevron. */
 @Composable
 private fun Chip(@DrawableRes icon: Int, label: String?, onClick: () -> Unit, description: String, tint: Color, background: Color) {

@@ -285,8 +285,7 @@ private class Speaker(
         // Rate/pitch set once for the whole reply: per-chunk changes on a
         // queued engine are a static/hoarse source.
         tts.setSpeechRate(0.98f); tts.setPitch(1.0f)
-        chunks.forEachIndexed { index, chunk ->
-            val prosody = VoiceCallText.prosodyFor(chunk)
+        chunks.forEach { chunk ->
             val id = "vc${seq++}"
             queued[id] = chunk
             val params = android.os.Bundle().apply {
@@ -294,13 +293,6 @@ private class Speaker(
             }
             if (tts.speak(chunk, TextToSpeech.QUEUE_ADD, params, id) == TextToSpeech.ERROR) {
                 queued.remove(id)
-            }
-            if (index < chunks.lastIndex && prosody.pauseAfterMs > 0) {
-                val pauseId = "vc${seq++}"
-                queued[pauseId] = ""
-                if (tts.playSilentUtterance(prosody.pauseAfterMs, TextToSpeech.QUEUE_ADD, pauseId) == TextToSpeech.ERROR) {
-                    queued.remove(pauseId)
-                }
             }
         }
         if (queued.isEmpty()) finishSpeech()
@@ -1075,7 +1067,6 @@ class VoiceCallController private constructor(private val appContext: Context) {
                     VoiceCallText.Quick.PLAY_PAUSE -> if (videoApp) {
                         quickJobs += scope.launch(Dispatchers.IO) { svc.tap(w * 0.5f, h * 0.45f, 40) }; true
                     } else false
-                    else -> false
                 }
             }
         }
@@ -1108,7 +1099,8 @@ class VoiceCallController private constructor(private val appContext: Context) {
                 if (target != null && am.setCommunicationDevice(target)) routed = target.type.toString()
             }
             if (routed == "legacy") {
-                @Suppress("DEPRECATION") am.isSpeakerphoneOn = true
+                @Suppress("DEPRECATION")
+                am.isSpeakerphoneOn = true
             }
             // TTS rides the voice-call stream whose cap is low: align to at
             // least 70% of max (only raise), restored on hangup.
@@ -1142,7 +1134,8 @@ class VoiceCallController private constructor(private val appContext: Context) {
         focusRequest = null
         runCatching {
             if (Build.VERSION.SDK_INT >= 31) am.clearCommunicationDevice()
-            @Suppress("DEPRECATION") am.isSpeakerphoneOn = false
+            @Suppress("DEPRECATION")
+                am.isSpeakerphoneOn = false
             if (savedVoiceVol >= 0) am.setStreamVolume(
                 AudioManager.STREAM_VOICE_CALL, savedVoiceVol, 0)
             savedVoiceVol = -1

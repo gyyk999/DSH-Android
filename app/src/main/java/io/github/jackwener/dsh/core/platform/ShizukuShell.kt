@@ -30,7 +30,7 @@ const val SHIZUKU_WHAT = "Shizuku"
 
 /** Shell-user privileges through Shizuku (optional enhancement); availability comes from [ShellAccess]. */
 @Singleton
-class ShizukuShell @Inject constructor(@ApplicationContext private val context: Context, val access: ShellAccess) {
+class ShizukuShell @Inject constructor(@ApplicationContext context: Context, val access: ShellAccess) {
     private val mutex = Mutex()
     @Volatile private var service: IShellService? = null
 

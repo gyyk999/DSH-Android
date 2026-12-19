@@ -199,7 +199,7 @@ fun RuleDetailScreen(onBack: () -> Unit, onOpenSession: (String) -> Unit, vm: Au
                     }
                     if (!s?.allowedTools.isNullOrEmpty()) {
                         Text(stringResource(R.string.rule_allowed_tools), style = DshType.xs13m, color = c.labelTertiary)
-                        Text(s!!.allowedTools.joinToString(", "), style = DshType.mono12, color = c.labelSecondary)
+                        Text(s.allowedTools.joinToString(", "), style = DshType.mono12, color = c.labelSecondary)
                     }
                 }
             }

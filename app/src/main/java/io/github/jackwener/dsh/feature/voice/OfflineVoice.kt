@@ -53,7 +53,6 @@ object OfflineVoice {
                 "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx",
                 "https://ghproxy.net/" + GH + "silero_vad.onnx")),
     )
-    private val TOTAL = FILES.sumOf { it.size }
     // Own dir: never mix with the zh-14M small model or old partial files.
     fun dir(c: Context) = File(c.filesDir, "voice-model-bilingual").apply { mkdirs() }
     fun ready(c: Context) = FILES.all { File(dir(c), it.name).length() == it.size }

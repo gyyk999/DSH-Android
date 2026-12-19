@@ -348,7 +348,7 @@ private fun ProviderEditor(vm: SettingsViewModel, existing: ProviderConfig?, pre
         val outcome = vm.verifyModels(base, key, current, candidates, { m -> testing = context.getString(R.string.prov_testing_model, m) }, headerRows.toList(), sessionHeaderOrNull(), api)
         testing = null
         val plan = planTest(outcome, checked, verified.toList().takeIf { verifiedFor == endpoint }.orEmpty(),
-            makeMain = existing == null || s.choice.provider?.id == current?.id)
+            makeMain = existing == null || s.choice.provider.id == current?.id)
         if (plan.apply) {
             plan.models.forEach { if (it !in offered) offered.add(it); if (it !in selected) selected.add(it) }
             verified.clear(); verified.addAll(plan.verified); verifiedFor = endpoint

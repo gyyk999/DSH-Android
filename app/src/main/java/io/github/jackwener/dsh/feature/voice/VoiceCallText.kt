@@ -395,8 +395,7 @@ object VoiceCallText {
         if (clean.isBlank()) return SpokenPlan("", emptyList())
         // Paired surrogates only: the unpaired class also matched fullwidth
         // commas, which silently ate every breath pause in the reply.
-        clean = clean.replace(Regex("[\\uD83C-\\uDBFF][\\uDC00-\\uDFFF]|[\\u2600-\\u27BF\\uFE0F]"), "")
-            .replace("→", "到").replace("~", "到")
+        clean = clean.replace("→", "到").replace("~", "到")
             .replace(Regex("[（(](?:[a-zA-Z0-9_./-]{4,})[）)]"), "")
             .replace(Regex("\\s+"), " ").trim()
         val parts = sentences(clean)
@@ -514,10 +513,7 @@ object VoiceCallText {
         speakingTexts.any { isEcho(heard, it) }
 
 
-    // ---- System-voice tuning: pick the least robotic installed voice and
-    // shape rate/pitch/pauses per chunk instead of one flat read-out ----
-
-    data class SpeechProsody(val rate: Float, val pitch: Float, val pauseAfterMs: Long)
+    // ---- System-voice tuning: pick the least robotic installed voice ----
 
     /**
      * Score an installed Chinese voice. Offline wins unless a network voice
@@ -762,16 +758,6 @@ object VoiceCallText {
 
     /** One breath: long enough to sound like speech, short enough to stream. */
     const val CHUNK_MAX = 90
-
-    /** Flat rate/pitch: changing them per queued chunk made the voice
-     * hoarse/static-y. Naturalness comes from graded pauses only. */
-    fun prosodyFor(chunk: String): SpeechProsody {
-        val trimmed = chunk.trim()
-        // Punctuation already carries the pause; adding silent gaps
-        // between whole sentences sounded robotic on device.
-        val pause = 0L
-        return SpeechProsody(0.98f, 1.0f, pause)
-    }
 
     /**
      * Mic conditioning for the call: 80 Hz high-pass kills rumble/DC hum,
@@ -1192,7 +1178,7 @@ object VoiceCallText {
             if (target != null) {
                 val opensApp = app != null && listOf("打开", "开启", "进", "去", "开").any { it in n }
                 return if (opensApp) listOf(
-                    QuickCommand(Quick.OPEN_APP, app!!, "已打开$app"), target)
+                    QuickCommand(Quick.OPEN_APP, app, "已打开$app"), target)
                 else listOf(target)
             }
             if (app != null && listOf("打开", "开启", "进", "去", "开").any { it in n })

@@ -166,18 +166,6 @@ class VoiceCallTextTest {
         assertEquals(listOf("出错了，请看屏幕。"), VoiceCallText.speechChunks("出错了，请看屏幕。"))
     }
 
-    @Test fun prosodyFollowsPunctuation() {
-        val question = VoiceCallText.prosodyFor("还要继续吗？")
-        val statement = VoiceCallText.prosodyFor("已经打开了，正在播放第一首歌，声音也调好了。")
-        val comma = VoiceCallText.prosodyFor("已经打开了，")
-        // Flat rate/pitch (per-chunk jumps sounded hoarse); pauses graded.
-        assertEquals(question.pitch, statement.pitch)
-        assertEquals(question.rate, statement.rate)
-        assertEquals(0L, question.pauseAfterMs)
-        assertEquals(0L, comma.pauseAfterMs)
-        assertTrue(statement.rate < 1.0f)
-    }
-
     @Test fun spokenReplySoundsLikeSpeechNotDocument() {
         // Formal scaffolding and 您 go; the result and the question stay.
         assertEquals(
