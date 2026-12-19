@@ -53,11 +53,11 @@ object VoiceCallText {
 
     fun cleanForSpeech(md: String): String {
         var s = stripEmoji(md)
-        s = s.replace(Regex("```[\\s\\S]*?```"), "。代码在屏幕上。")
+        s = s.replace(Regex("```[\\s\\S]*?```"), " ")
         s = s.replace(Regex("!\\[[^]]*]\\([^)]*\\)"), " ")
         s = s.replace(Regex("\\[([^]]*)]\\([^)]*\\)"), "$1")
         s = s.replace(Regex("`([^`]*)`"), "$1")
-        s = s.replace(Regex("https?://\\S+"), "链接")
+        s = s.replace(Regex("https?://\\S+"), " ")
         // Table separator rows carry no speech; cells are clauses.
         s = s.replace(Regex("(?m)^\\s*\\|[\\s:|-]+\\|\\s*$"), "")
         s = s.replace("|", "，")
@@ -75,15 +75,7 @@ object VoiceCallText {
         s = s.replace(Regex("([。！？!?；;])\\1+"), "$1")
         s = s.replace(Regex("。([，。！？!?；;])"), "$1")
         s = s.trim().trimStart('。', '，', ' ')
-        // Never read the same sentence or clause twice in one reply.
-        val seen = mutableSetOf<String>()
-        return sentences(s).filter { seen.add(normalize(it)) }
-            .joinToString("") { sentence ->
-                val seenClause = mutableSetOf<String>()
-                sentence.split(Regex("(?<=[，、；;])")).filter { clause ->
-                    val key = normalize(clause); key.isEmpty() || seenClause.add(key)
-                }.joinToString("")
-            }.replace(Regex("([，。！？!?；;])\\1+"), "$1")
+        return s
     }
 
     /**
@@ -196,278 +188,14 @@ object VoiceCallText {
 
     const val PHASE_DWELL_MS = 900L
 
-    // ---- Skydive-style spoken replies: short, spoken, never a read-aloud essay ----
+    // ---- Read the reply as written (Evan, 2026-12-20) ----
+    //
+    // No oral version and no summary: the screen text is what gets read,
+    // whole and in order. cleanForSpeech only removes what cannot be
+    // spoken (emoji, parentheticals, markdown/code/URLs); wording,
+    // lists and repeats stay exactly as the model wrote them.
 
-    /** Chatty openers that add nothing when spoken; the reply should start with the point. */
-    private val FILLER_OPENERS = listOf(
-        "好的，", "好的。", "好的！", "好，", "好。", "当然，", "当然。", "当然可以，", "当然可以。",
-        "没问题，", "没问题。", "没问题！", "可以的，", "可以的。", "嗯，", "行，", "行。",
-        "我来帮你", "让我来", "接下来，", "首先，", "其次，", "最后，", "总的来说，",
-        "综上所述，", "总之，", "简单来说，", "也就是说，",
-    )
-
-    /** Sentences that only announce the text below them; on screen, not in speech. */
-    private val META_LEADS = listOf(
-        "以下是", "下面是", "具体如下", "具体情况如下", "详情如下", "内容如下",
-    )
-
-    /** Formal written phrasing -> how a person next to you would say it. */
-    private fun colloquial(sentence: String): String {
-        var s = sentence.trim()
-        var changed = true
-        while (changed) {
-            changed = false
-            for (f in FILLER_OPENERS) if (s.startsWith(f)) {
-                s = s.removePrefix(f).trimStart(); changed = true; break
-            }
-        }
-        s = s.replace(Regex("^(?:根据|按照)(?:您|你)的要求[，,]?"), "")
-            .replace(Regex("^(?:需要注意的是|值得一提的是|需要说明的是)[，,]?"), "")
-            .replace("我已经为您", "已经").replace("已经为您", "已经")
-            .replace("已为您", "已经").replace("我来为您", "").replace("为您", "")
-            .replace("给您", "给你").replace("请您", "请你").replace("您", "你")
-            .replace("已成功完成", "弄好了").replace("已经成功完成", "弄好了")
-            .replace("操作已完成", "弄好了").replace("已经完成", "完成了")
-            .replace("已完成", "完成了").replace("正在为你", "正在")
-            .replace("请稍等片刻", "稍等一下").replace("请稍候", "稍等一下")
-            .replace("请稍等", "稍等一下")
-            .replace(Regex("你(?:可以)?随时告诉我是否需要切换(.+?)[。]?$"), "要切$1吗？")
-            .replace(Regex("你(?:可以)?随时告诉我是否需要"), "要不要")
-            .replace(Regex("是否需要(.+?)[。]?$"), "要不要$1？")
-            .replace(Regex("是否需要"), "要不要").replace("是否", "是不是")
-            .replace("请告诉我", "跟我说").replace("随时告诉我", "跟我说")
-            .replace("如需", "需要的话").replace("无法", "没法")
-            .replace("请检查", "你看一下").replace("建议你", "你可以")
-            .replace("很高兴为你服务，", "").replace("很高兴为你服务。", "")
-            .replace("有什么我可以帮你的尽管理说", "要弄啥直接说")
-            .replace("有什么需要我帮忙的吗", "要弄啥直接说")
-            .replace("有什么需要我帮忙的", "要弄啥直接说")
-            .replace("一个运行在", "运行在")
-            .replace("还有什么可以帮你的吗", "还要弄别的吗")
-            .replace("还有什么需要帮助的吗", "还要弄别的吗")
-            .replace(Regex("^第[一二三四五六七八九十\\d]+[，,、]\\s*"), "")
-            .replace(Regex("\\s+"), " ").trim()
-        return s
-    }
-
-    /** One spoken batch plus what was left for "继续/展开" to resume. */
-    data class SpokenPlan(val spoken: String, val remaining: List<String>)
-
-    /** Utterances that mean "keep reading what you skipped", not a new instruction. */
-    private val CONTINUE_WORDS = setOf(
-        "继续", "继续说", "接着说", "往下说", "展开", "展开讲", "详细讲", "详细说说",
-        "念全文", "继续念", "读全文", "说下去", "然后呢",
-    )
-    fun isContinueCommand(text: String): Boolean = normalize(text) in CONTINUE_WORDS
-    /** "念全文/详细讲" reads everything left; plain "继续" reads the next batch. */
-    fun wantsFullRead(text: String): Boolean =
-        normalize(text) in setOf("念全文", "读全文", "详细讲", "详细说说", "展开讲")
-
-    private val RISK_WORDS = listOf("出错", "失败", "风险", "需要确认", "请确认", "删除", "支付", "金额", "警告", "注意")
-
-    /**
-     * What the call actually says for one assistant message, layered by
-     * content instead of a hard two-sentence/90-char cut (which itself
-     * sounded robotic): short answers are read whole; lists report the
-     * total plus the first items; long reports lead with the conclusion
-     * and structure, details stay on screen; errors/risks/approvals are
-     * never summarised away. Whatever is skipped stays resumable via
-     * [SpokenPlan.remaining] ("继续" reads the next batch).
-     */
-
-    /** List items of a markdown reply, cleaned for speech. */
-    private fun listItems(md: String): List<String> = md.lines().mapNotNull { line ->
-        Regex("^\\s*(?:[-*+]|\\d+[.、)])\\s+(.+)$").find(line)?.groupValues?.get(1)
-    }.map { colloquial(cleanForSpeech(it)).trimEnd('。') }
-        .filter { it.any { c -> c.isLetterOrDigit() } }
-
-    /**
-     * A list summarised by what it IS, not one fixed "first three" rule:
-     * rankings/hot lists speak the top three titles; choices and short
-     * checklists speak every item (the user has to pick / tick them);
-     * step lists speak the count plus first and last step; anything else
-     * speaks its key points. Never just the first item. Returns spoken
-     * text to remaining items, or null when there is no real list.
-     */
-    private fun listSummary(md: String, items: List<String>): Pair<String, List<String>>? {
-        if (items.size < 3) return null
-        // Identity/location/purpose labelled bullets read as one summary
-        // paragraph, never item by item.
-        if (items.all { Regex("^(身份|位置|用途|功能|介绍)[：:]").containsMatchIn(it) }) {
-            val joined = items.joinToString("，") { it.replace(Regex("^(身份|位置|用途|功能|介绍)[：:]\\s*"), "") }
-            return (joined.trimEnd('。') + "。") to emptyList()
-        }
-        fun title(item: String): String {
-            var t = item.substringBefore(" —").substringBefore("—").substringBefore(" - ")
-            t = t.replace(Regex("[（(](?:[a-zA-Z0-9_./-]{4,})[）)]"), "").trim().trimEnd('，', '、', '：', ':')
-            return if (t.length > 60) t.take(60).trimEnd('，', '、') else t
-        }
-        val ranking = listOf("热榜", "热搜", "榜单", "排行榜", "排名", "热度").any { md.contains(it) }
-        val choice = listOf("选哪个", "选一个", "哪个好", "选项", "方案").any { md.contains(it) }
-        val steps = listOf("步骤", "流程", "操作如下").any { md.contains(it) }
-        return when {
-            ranking -> {
-                val label = when {
-                    md.contains("热榜") -> "今日热榜前三条是"
-                    md.contains("热搜") -> "热搜前三条是"
-                    else -> "榜单前三条是"
-                }
-                "$label：" + items.take(3).joinToString("、") { title(it) } + "。" to
-                    items.drop(3).map { "${title(it)}。" }
-            }
-            choice && items.size <= 6 ->
-                "一共${chineseNumber(items.size.toLong())}个选项：" +
-                    items.joinToString("；") { title(it) } + "。你选哪个？" to emptyList()
-            items.sumOf { title(it).length } <= 90 ->
-                "一共${chineseNumber(items.size.toLong())}项：" +
-                    items.joinToString("、") { title(it) } + "。" to emptyList()
-            steps ->
-                "一共${chineseNumber(items.size.toLong())}步。第一步，${title(items.first())}。" +
-                    "最后一步，${title(items.last())}。" to
-                    items.drop(1).dropLast(1).map { "$it。" }
-            else -> {
-                val shown = items.take(4).map { title(it) }
-                (shown.joinToString("、") + if (items.size > shown.size) "等。" else "。") to
-                    items.drop(shown.size).map { "$it。" }
-            }
-        }
-    }
-
-    fun spokenPlan(md: String, detailScale: Float = 1f): SpokenPlan {
-        // Dual channel: model writes a short oral lead paragraph, blank line,
-        // then the full screen version. Speak the oral lead (it was written
-        // for the ear), keep the rest resumable. Risky lines in the body are
-        // never left unspoken.
-        val paras = md.trim().split(Regex("""\n\s*\n"""), limit = 2)
-        if (paras.size == 2) {
-            val oralClean = cleanForSpeech(paras[0])
-            val oralCap = (230 * detailScale).toInt().coerceIn(150, 340)
-            if (oralClean.length in 4..oralCap && !paras[0].contains("```") && META_LEADS.none { oralClean.startsWith(it) }) {
-                val oralParts = sentences(oralClean).map { colloquial(it) }
-                    .filter { it.any { c -> c.isLetterOrDigit() } }
-                val bodyParts = sentences(cleanForSpeech(paras[1])).map { colloquial(it) }
-                    .filter { it.any { c -> c.isLetterOrDigit() } }
-                if (oralParts.isNotEmpty() && bodyParts.isNotEmpty()) {
-                    // A list answer whose oral lead names only the first item
-                    // (hot list read as one title) gets a by-content list
-                    // summary instead: rankings top three, choices/short
-                    // lists whole, steps first+last, else key points.
-                    val bodyItems = listItems(paras[1])
-                    val mentioned = bodyItems.count { item ->
-                        val key = item.substringBefore(" —").take(8)
-                        key.length >= 4 && oralClean.contains(key)
-                    }
-                    val summary = if (mentioned < 2) listSummary(paras[1], bodyItems) else null
-                    if (summary != null) {
-                        val riskLine = bodyParts.firstOrNull { part -> RISK_WORDS.any { part.contains(it) } }
-                        var spoken = summary.first
-                        if (riskLine != null && riskLine !in spoken) spoken += riskLine
-                        return SpokenPlan(numbersForSpeech(spoken), summary.second)
-                    }
-                    // Oral lead too thin (model wrote only a name/title for a
-                    // substantive answer): top it up with the body's key
-                    // sentences so the spoken version is a real 3-5 sentence
-                    // summary, not "峰哥通常是指峰哥亡命天涯" and done.
-                    // Simple operations (short body) stay one sentence.
-                    val topped = oralParts.toMutableList()
-                    val bodyLen = bodyParts.sumOf { it.length }
-                    if (bodyLen > 120 && (topped.size < 3 || topped.sumOf { it.length } < 60)) {
-                        for (part in bodyParts) {
-                            if (topped.size >= 4 || topped.sumOf { it.length } >= 130) break
-                            if (part in topped || part.length > 90) continue
-                            if (META_LEADS.any { part.startsWith(it) }) continue
-                            if (part.contains("http") || part.startsWith("来源")) continue
-                            topped += part
-                        }
-                    }
-                    val riskLine = bodyParts.firstOrNull { part -> RISK_WORDS.any { part.contains(it) } }
-                    val spokenParts = (topped + listOfNotNull(riskLine?.takeIf { it !in topped })).take(5)
-                    var spoken = spokenParts.joinToString("")
-                    if (!spoken.endsWith("。") && !spoken.endsWith("！") && !spoken.endsWith("？")) spoken += "。"
-                    // Single spoken version: nothing held back as a screen part.
-                    return SpokenPlan(numbersForSpeech(spoken), emptyList())
-                }
-            }
-        }
-        val items = listItems(md)
-        var clean = cleanForSpeech(md)
-        if (clean.isBlank()) return SpokenPlan("", emptyList())
-        // Paired surrogates only: the unpaired class also matched fullwidth
-        // commas, which silently ate every breath pause in the reply.
-        clean = clean.replace("→", "到").replace("~", "到")
-            .replace(Regex("[（(](?:[a-zA-Z0-9_./-]{4,})[）)]"), "")
-            .replace(Regex("\\s+"), " ").trim()
-        val parts = sentences(clean)
-            .filterNot { part -> META_LEADS.any { part.startsWith(it) } }
-            .map { colloquial(it) }
-            .filter { it.any { c -> c.isLetterOrDigit() } }
-            .filterNot { it.contains("希望这能帮到你") || it.contains("希望对你有帮助") }
-        if (parts.isEmpty()) return SpokenPlan("", emptyList())
-        val risky = RISK_WORDS.any { clean.contains(it) }
-        if (items.size >= 3 && !risky) {
-            val summary = listSummary(md, items)
-            if (summary != null) {
-                val head = parts.firstOrNull { p -> items.none { p.startsWith(it.take(8)) } }
-                val spoken = (if (head != null && head.length <= 40 &&
-                    listOf("热榜", "热搜", "榜单").none { summary.first.contains(it) }) head else "") + summary.first
-                return SpokenPlan(numbersForSpeech(spoken), summary.second)
-            }
-        }
-        // Budget by type: risky content is read nearly whole; a medium
-        // answer gets ~30 s; a long report gets conclusion + key points.
-        val budget = when {
-            risky -> 240
-            clean.length <= 110 -> Int.MAX_VALUE
-            clean.length <= 260 -> (210 * detailScale).toInt().coerceIn(140, 320)
-            else -> (200 * detailScale).toInt().coerceIn(130, 300)
-        }
-        val kept = mutableListOf<String>()
-        var used = 0
-        val operationReply = parts.firstOrNull()?.let {
-            listOf("已打开", "已关闭", "已下滑", "已上滑", "已点赞", "打开了", "弄好了", "完成了", "续上了")
-                .any { p -> it.startsWith(p) }
-        } == true
-        val sentenceCap = when {
-            risky -> 5
-            operationReply -> 1
-            clean.length <= 110 -> 2
-            clean.length <= 260 -> 3
-            else -> 5
-        }
-        for (part in parts) {
-            if (kept.size >= sentenceCap) break
-            if (kept.isNotEmpty() && used + part.length > budget) break
-            kept += part; used += part.length
-        }
-        // A closing question is the turn hand-back; keep it even past budget.
-        val last = parts.last()
-        if (!operationReply && (last.endsWith("？") || last.endsWith("?")) && last !in kept && last.length <= 40) kept += last
-        val remaining = parts.filter { it !in kept }
-        var spoken = kept.joinToString("")
-        if (!spoken.endsWith("。") && !spoken.endsWith("！") && !spoken.endsWith("？") &&
-            !spoken.endsWith("!") && !spoken.endsWith("?")) spoken += "。"
-        return SpokenPlan(numbersForSpeech(spoken), remaining)
-    }
-
-    fun spokenReply(md: String): String = spokenPlan(md).spoken
-
-    /** Adaptive detail: barge-in shortens, 继续 lengthens, bounded. */
-    fun adaptDetail(scale: Float, signal: Int): Float =
-        (scale + signal * 0.12f).coerceIn(0.85f, 1.5f)
-
-    /** Next resumable batch for "继续" (or everything for "念全文"). */
-    fun continuationBatch(remaining: List<String>, full: Boolean): SpokenPlan {
-        if (remaining.isEmpty()) return SpokenPlan("", emptyList())
-        if (full) return SpokenPlan(numbersForSpeech(remaining.joinToString("")), emptyList())
-        val kept = mutableListOf<String>(); var used = 0
-        for (part in remaining) {
-            if (kept.isNotEmpty() && (used + part.length > 150 || kept.size >= 3)) break
-            kept += part; used += part.length
-        }
-        val rest = remaining.drop(kept.size)
-        var spoken = kept.joinToString("")
-        return SpokenPlan(numbersForSpeech(spoken), rest)
-    }
+    fun spokenReply(md: String): String = cleanForSpeech(md)
 
     /** Fillers / ASR hallucinations that must never become a command. */
     private val NOISE = setOf(
@@ -643,20 +371,14 @@ object VoiceCallText {
     /** Text shaped for a TTS engine: symbols become words or pauses. */
     fun normalizeForSpeech(text: String): String {
         var s = numbersForSpeech(stripEmoji(text))
-        // Professional names read as a person would: Tencent Hunyuan is
-        // 腾讯混元, while DSH / AI stay as letters (below).
+        // Pronunciation only: Tencent Hunyuan is 腾讯混元, DSH / AI stay
+        // as letters (below). Wording itself is never rewritten.
         s = s.replace(Regex("Tencent\\s+Hunyuan", RegexOption.IGNORE_CASE), "腾讯混元")
             .replace(Regex("\\bHunyuan\\b", RegexOption.IGNORE_CASE), "混元")
             .replace(Regex("\\bTencent\\b", RegexOption.IGNORE_CASE), "腾讯")
             .replace(Regex("\\bAndroid\\b", RegexOption.IGNORE_CASE), "安卓")
             .replace(Regex("\\bDeepSeek\\b", RegexOption.IGNORE_CASE), "深度求索")
             .replace("Wi-Fi", "WiFi", ignoreCase = true)
-            // English gate: calls answer in Chinese. Unapproved English
-            // words (model bursting into English) are dropped, not read;
-            // DSH/AI/OK/WiFi/PPT/APP survive as letters below.
-            .replace(Regex("(?<![A-Za-z])[A-Za-z]{3,}(?![A-Za-z])")) { m ->
-                if (m.value.uppercase() in setOf("DSH", "WIFI", "PPT", "APP", "QQ")) m.value else ""
-            }
             .replace("DSH", "D S H")
             .replace(Regex("(?<![A-Za-z])AI(?![A-Za-z])"), "A I")
             .replace(Regex("(?<![A-Za-z])OK(?![A-Za-z])", RegexOption.IGNORE_CASE), "O K")

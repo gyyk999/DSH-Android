@@ -27,7 +27,7 @@ class VoiceCallTextTest {
         val md = "## 结果\n已经**打开**了微信。\n- 第一步完成！\n```\ncode()\n```\n详情看 https://example.com/a"
         val clean = VoiceCallText.cleanForSpeech(md)
         assertFalse(clean.contains("#")); assertFalse(clean.contains("*"))
-        assertFalse(clean.contains("code()")); assertTrue(clean.contains("代码在屏幕上"))
+        assertFalse(clean.contains("code()")); assertFalse(clean.contains("代码在屏幕上"))
         val parts = VoiceCallText.sentences("第一句。第二句！第三句没有标点")
         assertEquals(listOf("第一句。", "第二句！", "第三句没有标点"), parts)
         assertEquals(emptyList<String>(), VoiceCallText.sentences(""))
@@ -72,18 +72,18 @@ class VoiceCallTextTest {
         assertEquals(100, VoiceCallText.islandProgress(1f, true))
     }
 
-    @Test fun spokenReplyShort() {
-        // Filler opener dropped, point first.
-        assertEquals("已经打开微信了。", VoiceCallText.spokenReply("好的，已经打开微信了。"))
-        // Percent read as words, not symbols.
-        assertTrue(VoiceCallText.spokenReply("电量还剩 82%。").contains("百分之八十二"))
-        // Long essay -> conclusion + key points + expand offer, resumable.
+    @Test fun spokenReplyReadsOriginalWhole() {
+        // No oral version, no summary: wording stays as written.
+        assertEquals("好的，已经打开微信了。", VoiceCallText.spokenReply("好的，已经打开微信了。"))
+        assertEquals("电量还剩 82%。", VoiceCallText.spokenReply("电量还剩 82%。"))
         val long = (1..20).joinToString("") { "这是第${it}句比较长的说明文字用来凑长度。" }
-        val plan = VoiceCallText.spokenPlan(long)
-        assertTrue(plan.spoken.length < long.length)
-        assertTrue(plan.spoken.contains("展开"))
-        assertTrue(plan.remaining.isNotEmpty())
-        assertTrue(VoiceCallText.spokenReply("```\ncode()\n```").contains("代码在屏幕上"))
+        assertEquals(long, VoiceCallText.spokenReply(long))
+        // Lists are read whole, every item, no top-three summary.
+        val list = VoiceCallText.spokenReply("今天有这些安排：\n- 开会\n- 写报告\n- 健身\n- 买菜\n- 看书")
+        for (item in listOf("开会", "写报告", "健身", "买菜", "看书")) assertTrue(list.contains(item))
+        assertFalse(list.contains("一共五项"))
+        // Code blocks are simply not spoken; nothing is announced instead.
+        assertEquals("", VoiceCallText.spokenReply("```\ncode()\n```"))
     }
 
     @Test fun noiseAndBargeIn() {
@@ -166,23 +166,20 @@ class VoiceCallTextTest {
         assertEquals(listOf("出错了，请看屏幕。"), VoiceCallText.speechChunks("出错了，请看屏幕。"))
     }
 
-    @Test fun spokenReplySoundsLikeSpeechNotDocument() {
-        // Formal scaffolding and 您 go; the result and the question stay.
+    @Test fun spokenReplyKeepsOriginalWording() {
+        // Formal wording is NOT colloquialised any more.
         assertEquals(
-            "已经打开了网易云音乐，正在播放你喜欢的歌曲。要切下一首吗？",
+            "好的，我已经为您打开了网易云音乐。您可以随时告诉我是否需要切换下一首。",
             VoiceCallText.spokenReply(
-                "好的，我已经为您打开了网易云音乐，正在播放您喜欢的歌曲。" +
+                "好的，我已经为您打开了网易云音乐。" +
                     "您可以随时告诉我是否需要切换下一首。"))
-        // Meta-lead announcing the list below is not spoken.
+        // Meta-lead stays: it is part of the original.
         assertTrue(VoiceCallText.spokenReply(
-            "以下是处理结果：\n\n歌已经停了。\n\n- 已暂停播放\n- 已关闭悬浮窗").startsWith("歌已经停了。"))
-        // Long aside in brackets is for reading.
+            "以下是处理结果：\n\n歌已经停了。").startsWith("以下是处理结果"))
+        // Parenthetical aside is still not spoken.
         assertEquals(
             "已经调好了。",
             VoiceCallText.spokenReply("已经调好了（这个设置会影响所有应用的默认播放行为，请注意）。"))
-        // No screen pointer after a question, and none for a short reply.
-        assertFalse(VoiceCallText.spokenReply("已经打开了。要继续吗？").contains("屏幕"))
-        // Fullwidth commas survive emoji stripping: they are the breath pauses.
         assertTrue(VoiceCallText.spokenReply("已经打开了，正在播放。").contains("，"))
     }
 
@@ -191,9 +188,9 @@ class VoiceCallTextTest {
         assertFalse(VoiceCallText.normalizeForSpeech("好呀 (^_^) ❤️").contains("^"))
     }
 
-    @Test fun parenthesesAndRepeatsNotSpoken() {
-        assertEquals("弄好了。", VoiceCallText.spokenReply("弄好了（这个设置会影响所有应用）。弄好了。"))
-        assertFalse(VoiceCallText.spokenReply("已经打开了，已经打开了。").contains("已经打开了，已经打开了"))
+    @Test fun parenthesesNotSpokenRepeatsKept() {
+        assertEquals("弄好了。弄好了。", VoiceCallText.spokenReply("弄好了（这个设置会影响所有应用）。弄好了。"))
+        assertTrue(VoiceCallText.spokenReply("已经打开了，已经打开了。").contains("已经打开了，已经打开了"))
     }
 
     @Test fun sentencesKeepDecimalsAndClosers() {
@@ -241,62 +238,6 @@ class VoiceCallTextTest {
         assertEquals("三到五天", VoiceCallText.numbersForSpeech("3-5天"))
         // Versions stay spelled, not turned into decimals.
         assertEquals("v0.3.11", VoiceCallText.numbersForSpeech("v0.3.11"))
-    }
-
-    @Test fun layeredSpokenReply() {
-        // Short answer read whole, no screen pointer.
-        val short = VoiceCallText.spokenPlan("已经打开了，正在播放。声音调好了。")
-        assertEquals("已经打开了，正在播放。声音调好了。", short.spoken)
-        assertTrue(short.remaining.isEmpty())
-        // Short checklist: spoken whole, not truncated to three.
-        val list = VoiceCallText.spokenPlan("今天有这些安排：\n- 开会\n- 写报告\n- 健身\n- 买菜\n- 看书")
-        assertTrue(list.spoken.contains("一共五项"))
-        assertTrue(list.spoken.contains("看书"))
-        assertTrue(list.remaining.isEmpty())
-        // Hot list: top three titles, rest resumable, never only the first.
-        val hot = VoiceCallText.spokenPlan(
-            "已打开抖音，今日热榜第一条是吴宜泽锁定年终世界第一。\n\n" +
-            "抖音热榜（热度：万）：\n1. 吴宜泽锁定年终世界第一 — 1206.9\n2. 冬天的鲜香麻辣都在锅里 — 1168.1\n" +
-            "3. 数说2026全国粮食增产 — 1150.0\n4. 智神星一号完成垂直起降技术验证 — 1110.1\n5. 日本政府正式确定新版安保三文件 — 1054.0")
-        assertTrue(hot.spoken.contains("今日热榜前三条"))
-        assertTrue(hot.spoken.contains("冬天的鲜香麻辣"))
-        assertTrue(hot.spoken.contains("粮食增产"))
-        assertTrue(hot.remaining.isNotEmpty())
-        // Steps: count + first + last, not first three.
-        val steps = VoiceCallText.spokenPlan(
-            "操作步骤如下：\n1. 打开设置页面找到通用选项\n2. 点开存储空间管理入口\n3. 选择清理缓存按钮确认\n4. 等待清理完成返回桌面")
-        assertTrue(steps.spoken.contains("一共四步"))
-        assertTrue(steps.spoken.contains("最后一步"))
-        // Risk content is not summarised away.
-        val risk = VoiceCallText.spokenPlan("删除失败了。文件还在原处，没有动过。需要确认后再重试一次。")
-        assertTrue(risk.spoken.contains("删除失败"))
-        assertTrue(risk.remaining.isEmpty())
-        assertTrue(VoiceCallText.isContinueCommand("继续"))
-        assertTrue(VoiceCallText.wantsFullRead("念全文"))
-        assertFalse(VoiceCallText.isContinueCommand("打开微信"))
-    }
-
-    @Test fun dualChannelOralLeadAndAdaptive() {
-        val plan = VoiceCallText.spokenPlan(
-            "续上了。\n\n火花已续，连续天数和好友名单都在这里，细节很多很多。删除失败的那一项需要确认。")
-        assertTrue(plan.spoken.startsWith("续上了。"))
-        assertTrue(plan.spoken.contains("删除失败"))
-        // Single spoken version: no screen part held back.
-        assertTrue(plan.remaining.isEmpty())
-        assertTrue(VoiceCallText.adaptDetail(1f, -1) < 1f)
-        assertTrue(VoiceCallText.adaptDetail(1f, 1) > 1f)
-        assertEquals(0.85f, VoiceCallText.adaptDetail(0.85f, -1))
-        assertEquals(1.5f, VoiceCallText.adaptDetail(1.5f, 1))
-        // Thin oral lead on a substantive answer is topped up to a summary.
-        val thin = VoiceCallText.spokenPlan(
-            "峰哥通常是指峰哥亡命天涯。\n\n" +
-            "峰哥通常指自媒体博主峰哥亡命天涯，本名周丽峰，宁夏人。" +
-            "他以纪实旅行和拍摄底层人物纪录片为主要内容。" +
-            "他因拍摄深圳三和大神系列走红，目前在多个平台拥有超过一百八十万粉丝。" +
-            "他的经历还包括早年在巨人网络做 Java 后台开发，后来创业做广告。")
-        assertTrue(thin.spoken.contains("周丽峰"))
-        assertTrue(thin.spoken.contains("三和大神"))
-        assertTrue(thin.spoken.length > 60)
     }
 
     @Test fun micConditionerKillsRumbleKeepsSpeech() {
@@ -401,9 +342,9 @@ class VoiceCallTextTest {
         // Single basic ops narrate nothing.
         assertEquals(listOf("好。"), VoiceCallText.narrationFor(VoiceCallText.quickSequence("往下滑")!!))
         assertEquals(null, VoiceCallText.quickSequence("查一下抖音热榜"))
-        // English gate: bursting into English is dropped, DSH/AI stay.
+        // Original English is read as written, DSH/AI stay as letters.
         val gated = VoiceCallText.normalizeForSpeech("好的 this is a long English sentence 我是 DSH 和 AI")
-        assertFalse(gated.contains("English"))
+        assertTrue(gated.contains("English"))
         assertTrue(gated.contains("D S H"))
         assertTrue(VoiceCallText.normalizeForSpeech("由 Tencent Hunyuan 驱动").contains("腾讯混元"))
         // Unclear addressed speech vs clear side talk.
@@ -419,8 +360,8 @@ class VoiceCallTextTest {
         assertEquals(VoiceCallText.Quick.LIKE,
             VoiceCallText.quickSequence("给我点个赞吧")!![0].kind)
         assertEquals(null, VoiceCallText.quickSequence("查一下抖音评论区热榜"))
-        // Brief spoken tiers.
-        assertEquals("已打开抖音。", VoiceCallText.spokenReply(
+        // No brief tier: every sentence is read.
+        assertEquals("已打开抖音。抖音已在屏幕上成功启动。若遇到登录提示可处理。", VoiceCallText.spokenReply(
             "已打开抖音。抖音已在屏幕上成功启动。若遇到登录提示可处理。"))
         assertTrue(VoiceCallText.isUnclearHeard("那个啥呢"))
         // Full-duplex: two-char control word inside own narration is echo,

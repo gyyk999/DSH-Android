@@ -216,12 +216,11 @@ private class Speaker(
         }
     }
 
-    /** Speak one assistant reply in layered spoken form; returns what was skipped (resumable). */
-    fun speakReply(text: String, detailScale: Float = 1f): List<String> {
-        val plan = VoiceCallText.spokenPlan(text, detailScale)
-        if (plan.spoken.isBlank()) return emptyList()
-        speakChunks(VoiceCallText.speechChunks(plan.spoken))
-        return plan.remaining
+    /** Speak one assistant reply exactly as written (no oral summary). */
+    fun speakReply(text: String) {
+        val spoken = VoiceCallText.spokenReply(text)
+        if (spoken.isBlank()) return
+        speakChunks(VoiceCallText.speechChunks(spoken))
     }
 
     /** Speak already-shaped text (announcements, continuation batches). */
@@ -425,8 +424,6 @@ class VoiceCallController private constructor(private val appContext: Context) {
     private var baselineSeq = Long.MAX_VALUE
     private var announcedApproval: String? = null
     private val instructedSessions = mutableSetOf<String>()
-    /** Reply parts not read aloud yet; "继续" resumes them. */
-    private var spokenRemaining: List<String> = emptyList()
     private var lastUtteranceAt = 0L
     private var lastUtterance = ""
     private var callStartedAt = 0L
@@ -490,14 +487,6 @@ class VoiceCallController private constructor(private val appContext: Context) {
     private var shownNoteSince = 0L
     private fun transientNote(n: String): Boolean =
         n.startsWith("已停") || n.startsWith("没找到") || n.contains("没打开")
-    /** Adaptive spoken detail (barge-in shortens, 继续 lengthens), persisted. */
-    private var detailScale: Float = appContext.getSharedPreferences("voice_call", Context.MODE_PRIVATE)
-        .getFloat("detail_scale", 1.15f).coerceAtLeast(0.85f)
-    private fun adapt(signal: Int) {
-        detailScale = VoiceCallText.adaptDetail(detailScale, signal)
-        appContext.getSharedPreferences("voice_call", Context.MODE_PRIVATE)
-            .edit().putFloat("detail_scale", detailScale).apply()
-    }
     /** Live snapshot of the call's own session, independent of screen navigation. */
     var callLive by mutableStateOf<SessionLive?>(null)
         private set
@@ -682,13 +671,13 @@ class VoiceCallController private constructor(private val appContext: Context) {
                         // the endpoint: asking the next question must not compete
                         // with the previous answer still being read.
                         else if (speaking && VoiceCallText.isBargeInPartial(t, echoTexts())) {
-                            adapt(-1); speaker?.stop()
+                            speaker?.stop()
                         }
     }
 
     /** Typed send in this conversation while the call is up: stop reading the old reply at once. */
     fun onTypedSend(id: String?) {
-        if (active && id != null && id == sessionId) { speaker?.stop(); spokenRemaining = emptyList() }
+        if (active && id != null && id == sessionId) speaker?.stop()
     }
 
     fun end() {
@@ -790,14 +779,14 @@ class VoiceCallController private constructor(private val appContext: Context) {
                         // A new user turn -- typed in the composer or spoken -- ends
                         // whatever the previous reply was still saying. This is the
                         // typed-path half of the sync fix; voice barges in on partial.
-                        "user/message" -> { speaker?.stop(); speaker?.prewarm(); spokenRemaining = emptyList() }
+                        "user/message" -> { speaker?.stop(); speaker?.prewarm() }
                         "assistant/message" -> {
                             val text = textOf(e.data.o("message")?.get("content"))
                             if (suppressNextReply) {
                                 // Cancelled turn's late reply: generation
                                 // invalidated by 不用了, never spoken.
                                 suppressNextReply = false
-                            } else if (text.isNotBlank()) { lastReply = text; lastReplyAt = System.currentTimeMillis(); spokenRemaining = speaker?.speakReply(text, detailScale).orEmpty() }
+                            } else if (text.isNotBlank()) { lastReply = text; lastReplyAt = System.currentTimeMillis(); speaker?.speakReply(text) }
                         }
                         "app/error" -> speaker?.announce("出错了，请看屏幕。")
                     }
@@ -846,8 +835,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
         // running task keeps executing undisturbed. Unclear is silent too.
         val engaged = now - callStartedAt < ENGAGED_MS ||
             (lastAcceptedAt > 0 && now - lastAcceptedAt < ENGAGED_MS) ||
-            (lastReplyAt > 0 && now - lastReplyAt < ENGAGED_MS) ||
-            spokenRemaining.isNotEmpty()
+            (lastReplyAt > 0 && now - lastReplyAt < ENGAGED_MS)
         if (engaged && !live.running && !speaking && VoiceCallText.isUnclearHeard(text)) {
             announceUnheard()
             return
@@ -871,16 +859,6 @@ class VoiceCallController private constructor(private val appContext: Context) {
             note = "先在屏幕上确认那张卡片，确认完再说话"
             return
         }
-        // "继续/展开/念全文" resumes the skipped part of the last reply
-        // instead of becoming a new model turn.
-        if (spokenRemaining.isNotEmpty() && VoiceCallText.isContinueCommand(text) && !live.running) {
-            adapt(1)
-            lastHeard = text; note = null; lastAcceptedAt = now
-            val batch = VoiceCallText.continuationBatch(spokenRemaining, VoiceCallText.wantsFullRead(text))
-            spokenRemaining = batch.remaining
-            speaker?.speakText(batch.spoken)
-            return
-        }
         // Already fired from the partial: the final is the same command.
         if (VoiceCallText.normalize(text) == fastFinalSkipText &&
             now - fastFinalSkipAt < 4_000) { fastFinalSkipText = ""; return }
@@ -893,7 +871,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
             if (live.running) { cancelGen++; suppressNextReply = true; vm.stop() }
             if (runSequence(seq)) {
                 lastQuickSeq = seq
-                lastHeard = text; lastAcceptedAt = now; spokenRemaining = emptyList(); unheardStreak = 0
+                lastHeard = text; lastAcceptedAt = now; unheardStreak = 0
                 return
             }
         }
@@ -901,8 +879,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
         note = null
         lastAcceptedAt = now
         unheardStreak = 0
-        spokenRemaining = emptyList()
-        // Dual-channel instruction: full text once per call/session, then
+        // Voice instruction: full text once per call/session, then
         // only the marker (VoicePrompt) -- not the whole prompt per sentence.
         val target = sessionId ?: vm.id
         val suffix = if (instructedSessions.add(target)) VoicePrompt.FULL else VoicePrompt.SHORT
