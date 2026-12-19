@@ -13,6 +13,7 @@ import android.speech.RecognitionListener
 import android.speech.RecognitionService
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
@@ -60,10 +61,10 @@ class VoiceInput internal constructor(private val context: Context, private val 
     private var offlineJob: Job? = null
 
     init {
-        // If this device already fell back to offline, warm the resident
-        // model now so the first mic tap starts speaking immediately.
-        if (context.getSharedPreferences("voice", Context.MODE_PRIVATE).getBoolean("system_failed", false))
-            OfflineVoice.preload(context)
+        // Diagnostic: clear the old permanent system_failed ban. A system
+        // engine refusal now falls back for that attempt only, never forever.
+        context.getSharedPreferences("voice", Context.MODE_PRIVATE)
+            .edit().remove("system_failed").apply()
     }
 
     private var recognizer: SpeechRecognizer? = null
@@ -81,13 +82,16 @@ class VoiceInput internal constructor(private val context: Context, private val 
         // all refused on this device (Xiaomi), go straight to offline sherpa
         // instead of re-walking the chain. Never the RECOGNIZE_SPEECH activity:
         // its grey system "正在倾听" box is not our UI.
-        val prefs = context.getSharedPreferences("voice", Context.MODE_PRIVATE)
-        if (prefs.getBoolean("system_failed", false)) { dispatch(VoiceEvent.Start); startOffline(); return }
+        context.getSharedPreferences("voice", Context.MODE_PRIVATE)
+            .edit().remove("system_failed").apply()
         val services = serviceRecognizers()
-        val canOnDevice = Build.VERSION.SDK_INT >= 31 && runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(context) }.getOrDefault(false)
-        if (!canOnDevice && services.isEmpty()) { dispatch(VoiceEvent.Start); startOffline(); return }
+        Log.i("VoiceSystemAsr", "composer services=" +
+            services.joinToString { it.flattenToShortString() })
+        if (services.isEmpty()) { dispatch(VoiceEvent.Start); startOffline(); return }
         dispatch(VoiceEvent.Start)
-        listen(onDevice = canOnDevice, services, 0)
+        // Xiaomi system engine first (serviceRecognizers ranks it first);
+        // on-device recognizer is not preferred over it in this diagnostic.
+        listen(onDevice = false, services, 0)
     }
 
     /** Offline sherpa-onnx in-app recognition; model (~199 MB) downloads once on first use. */
@@ -184,9 +188,9 @@ class VoiceInput internal constructor(private val context: Context, private val 
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             cancel(); requestPermission(); return
         }
-        // Every system recognizer refused: remember it and use offline sherpa
-        // in-app instead of the system activity's grey listening box.
-        context.getSharedPreferences("voice", Context.MODE_PRIVATE).edit().putBoolean("system_failed", true).apply()
+        // Every system recognizer refused this attempt: offline sherpa for
+        // now, but no permanent ban -- next tap retries the system engine.
+        Log.w("VoiceSystemAsr", "composer all system recognizers refused error=$error, offline this attempt")
         startOffline()
     }
 
@@ -232,7 +236,8 @@ class VoiceInput internal constructor(private val context: Context, private val 
 
     private fun recognizeIntent() = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
         .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-        .putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+        .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
+        .putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "zh-CN")
         .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
         .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
         .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
@@ -242,10 +247,10 @@ class VoiceInput internal constructor(private val context: Context, private val 
         val pm = context.packageManager
         val all = runCatching { pm.queryIntentServices(Intent(RecognitionService.SERVICE_INTERFACE), 0) }.getOrDefault(emptyList())
             .map { ComponentName(it.serviceInfo.packageName, it.serviceInfo.name) }.distinct().filter { it.packageName != context.packageName }
-        if (all.isEmpty()) return emptyList()
         val default = runCatching { Settings.Secure.getString(context.contentResolver, "voice_recognition_service") }.getOrNull()
             ?.let(ComponentName::unflattenFromString)
-        val ranked = listOfNotNull(all.firstOrNull { it == default }) +
+        val ranked = listOf(SystemVoice.XIAOMI) +
+            listOfNotNull(all.firstOrNull { it == default }) +
             PREFERRED.flatMap { p -> all.filter { it.packageName == p } }
         return (ranked + all).distinct()
     }

@@ -312,6 +312,16 @@ class VoiceCallController private constructor(private val appContext: Context) {
     val ttsChineseMissing: Boolean get() = speaker?.chineseMissing == true
 
     private var session: OfflineVoice.Session? = null
+    private var systemSession: SystemVoice? = null
+    private var listenGen = 0
+    /** Recognition engine for the call: "system" (Xiaomi system engine,
+     *  diagnostic default) or "offline" (sherpa). Persisted, switchable
+     *  mid-call from the call page. */
+    var engine by mutableStateOf(
+        appContext.getSharedPreferences("voice_call", Context.MODE_PRIVATE)
+            .getString("call_engine", "system") ?: "system")
+        private set
+    val engineLabel: String get() = if (engine == "system") "小米系统引擎" else "离线本地引擎"
     private var jobs = mutableListOf<Job>()
     private var baselineSeq = Long.MAX_VALUE
     private var announcedApproval: String? = null
@@ -422,16 +432,89 @@ class VoiceCallController private constructor(private val appContext: Context) {
         requestFocus()
         observeLive(vm)
         islandLoop(vm)
+        // Diagnostic build: the old permanent system_failed ban is cleared,
+        // never re-armed. System engine failure falls back for this call only.
+        appContext.getSharedPreferences("voice", Context.MODE_PRIVATE)
+            .edit().remove("system_failed").apply()
+        startListening()
+    }
+
+    /** Switch recognition engine mid-call (system <-> offline), persisted. */
+    fun switchEngine() {
+        if (!active) return
+        engine = if (engine == "system") "offline" else "system"
+        appContext.getSharedPreferences("voice_call", Context.MODE_PRIVATE)
+            .edit().putString("call_engine", engine).apply()
+        Log.i("VoiceSystemAsr", "switchEngine -> $engine")
+        note = "已切换到$engineLabel"
+        stopListening()
+        partial = ""
+        startListening()
+    }
+
+    private fun stopListening() {
+        listenGen++
+        systemSession?.stop(); systemSession = null
+        session?.stop(); session = null
+    }
+
+    private fun startListening() {
+        if (engine == "system") startSystemListening() else startOfflineListening()
+    }
+
+    private fun startSystemListening() {
+        preparing = "连接小米系统语音引擎…"
+        val sys = SystemVoice(appContext)
+        systemSession = sys
+        var readyOnce = false
+        sys.start(object : SystemVoice.Callbacks {
+            override fun onReady(component: android.content.ComponentName) {
+                if (!active || systemSession !== sys) return
+                preparing = null
+                if (!readyOnce) {
+                    readyOnce = true
+                    note = "小米系统引擎已连接（${component.packageName}）"
+                }
+            }
+            override fun onLevel(level: Float) {
+                if (!active || systemSession !== sys) return
+                this@VoiceCallController.level = level
+                if (level >= VoiceCallText.LOUD_LEVEL) lastLoudAt = System.currentTimeMillis()
+            }
+            override fun onPartial(text: String) {
+                if (active && systemSession === sys) handlePartial(text)
+            }
+            override fun onFinal(text: String) {
+                if (active && systemSession === sys) onUtterance(text)
+            }
+            override fun onUnheard() {
+                if (active && systemSession === sys) this@VoiceCallController.onUnheard()
+            }
+            override fun onFatal(component: android.content.ComponentName?, error: Int) {
+                if (!active || systemSession !== sys) return
+                Log.e("VoiceSystemAsr", "fatal fallback offline component=" +
+                    component?.flattenToShortString() + " error=$error " + SystemVoice.errorName(error))
+                systemSession = null
+                engine = "offline"
+                note = "小米系统引擎拒绝（错误 $error ${SystemVoice.errorName(error)}），已切离线本地引擎"
+                speaker?.announce("小米系统引擎没接上，已切离线识别。")
+                startOfflineListening()
+            }
+        })
+    }
+
+    private fun startOfflineListening() {
+        val gen = listenGen
         jobs += scope.launch(Dispatchers.IO) {
             runCatching {
                 if (!OfflineVoice.ready(appContext)) {
                     preparing = "首次使用：下载离线语音模型（约199MB）…"
                     OfflineVoice.download(appContext) { f -> preparing = "下载离线语音模型 ${(f * 100).toInt()}%" }
                 }
-                if (!active) return@launch // hung up while downloading: never open the mic
+                if (!active || gen != listenGen) return@launch // hung up / switched engine
                 if (!OfflineVoice.isLoaded()) preparing = "加载离线语音模型…"
                 val s = OfflineVoice.create(appContext)
-                if (!active) return@launch
+                if (!active || gen != listenGen) return@launch
                 session = s
                 preparing = null
                 s.runContinuous(
@@ -440,11 +523,23 @@ class VoiceCallController private constructor(private val appContext: Context) {
                         level = v
                         if (v >= VoiceCallText.LOUD_LEVEL) lastLoudAt = System.currentTimeMillis()
                     } },
-                    onPartial = { t -> scope.launch {
-                        if (!active) return@launch
+                    onPartial = { t -> scope.launch { handlePartial(t) } },
+                    onUtterance = { t -> scope.launch { onUtterance(t) } },
+                    onUnheard = { scope.launch { onUnheard() } })
+            }.onFailure { e ->
+                scope.launch {
+                    if (active) { note = (e.message ?: "语音识别启动失败") + "（挂断后重新点通话重试）"; preparing = null }
+                }
+            }
+        }
+    }
+
+    /** Partial from either engine: echo gate, instant quick ops, barge-in. */
+    private fun handlePartial(t: String) {
+                        if (!active) return
                         // Our own TTS heard back: not the user speaking.
                         // No user-said line, no wave, no quick op, no barge-in.
-                        if (isOwnEcho(VoiceCallText.correctHeard(t))) { partial = ""; return@launch }
+                        if (isOwnEcho(VoiceCallText.correctHeard(t))) { partial = ""; return }
                         partial = VoiceCallText.correctHeard(t)
                         // Instant screen ops fire on the partial, before the
                         // endpoint silence and with no model turn: "往下滑"
@@ -480,15 +575,6 @@ class VoiceCallController private constructor(private val appContext: Context) {
                         else if (speaking && VoiceCallText.isBargeInPartial(t, echoTexts())) {
                             adapt(-1); speaker?.stop()
                         }
-                    } },
-                    onUtterance = { t -> scope.launch { onUtterance(t) } },
-                    onUnheard = { scope.launch { onUnheard() } })
-            }.onFailure { e ->
-                scope.launch {
-                    if (active) { note = (e.message ?: "语音识别启动失败") + "（挂断后重新点通话重试）"; preparing = null }
-                }
-            }
-        }
     }
 
     /** Typed send in this conversation while the call is up: stop reading the old reply at once. */
@@ -499,7 +585,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
     fun end() {
         if (!active) return
         active = false; preparing = null; partial = ""; level = 0f
-        session?.stop(); session = null
+        stopListening()
         cancelGen++ // no queued quick gesture may land after hangup
         quickJobs.forEach { it.cancel() }; quickJobs.clear()
         jobs.forEach { it.cancel() }; jobs.clear()
@@ -1031,6 +1117,12 @@ fun VoiceCallOverlay(call: VoiceCallController, live: SessionLive) {
         }
         Spacer(Modifier.height(20.dp))
         Text(voiceCallPhase(call, live), style = DshType.base16m, color = c.labelPrimary, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(8.dp))
+        Text("识别：" + call.engineLabel + "（点按切换）",
+            Modifier.clip(Radius.sm).background(c.bgLayer2)
+                .pressable({ call.switchEngine() }, Radius.sm)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            style = DshType.xs13m, color = c.labelSecondary)
         Spacer(Modifier.height(12.dp))
         val shown = call.partial.ifBlank { call.lastHeard }
         if (shown.isNotBlank()) Text("你说：$shown", style = DshType.s14, color = c.labelSecondary,
