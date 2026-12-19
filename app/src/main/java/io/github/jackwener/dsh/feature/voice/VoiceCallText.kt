@@ -778,7 +778,11 @@ object VoiceCallText {
     fun endpointQuietMs(text: String): Long {
         val n = normalize(text)
         return when {
-            quickSequence(text) != null || isStopCommand(text) -> 160L
+            isStopCommand(text) -> 120L
+            // A complete app-open partial may still grow (打开抖音 -> 打开抖音评论区):
+            // wait a beat longer before firing so the tail is not cut off.
+            quickSequence(text)?.firstOrNull()?.kind == Quick.OPEN_APP -> 350L
+            quickSequence(text) != null -> 180L
             n.length <= 8 -> 280L
             else -> 550L
         }
@@ -817,7 +821,7 @@ object VoiceCallText {
             // within a sentence instead of pumping between words.
             if (rms >= 0.004f) {
                 val want = gainForRms(rms)
-                gain += (want - gain) * if (want > gain) 0.05f else 0.01f // slow, sentence-level: no per-syllable pumping
+                gain += (want - gain) * if (want > gain) 0.12f else 0.02f // slow, sentence-level: no per-syllable pumping
             }
             // No low-level gate: it halved weak tail syllables (抖音/H).
             for (i in out.indices) {

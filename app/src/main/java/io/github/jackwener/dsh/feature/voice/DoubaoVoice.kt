@@ -202,7 +202,8 @@ class DoubaoVoice(private val context: Context, private val apiKey: String) {
                 }
             }
             rec.startRecording()
-            val buf = ByteArray(6400) // 200 ms
+            val conditioner = VoiceCallText.MicConditioner()
+            val buf = ByteArray(3200) // 100 ms: partials land sooner
             var levelTick = 0L
             while (!stopped.get()) {
                 val n = rec.read(buf, 0, buf.size)
@@ -212,6 +213,16 @@ class DoubaoVoice(private val context: Context, private val apiKey: String) {
                 while (i + 1 < n) {
                     val v = ((buf[i + 1].toInt() shl 8) or (buf[i].toInt() and 0xFF)).toShort().toInt()
                     sum += v.toDouble() * v; i += 2
+                }
+                // Same conditioning as the local ear: slow gain, no gate,
+                // so quiet speech is not starved before it reaches Doubao.
+                val shorts = ShortArray(n / 2) {
+                    ((buf[it * 2 + 1].toInt() shl 8) or (buf[it * 2].toInt() and 0xFF)).toShort()
+                }
+                val conditioned = conditioner.process(FloatArray(shorts.size) { shorts[it] / 32768f })
+                for (i in conditioned.indices) {
+                    val v = (conditioned[i] * 32767f).toInt().coerceIn(-32768, 32767)
+                    buf[i * 2] = (v and 0xFF).toByte(); buf[i * 2 + 1] = ((v shr 8) and 0xFF).toByte()
                 }
                 val rms = sqrt(sum / (n / 2)) / 32768.0
                 val now = System.currentTimeMillis()
@@ -224,5 +235,63 @@ class DoubaoVoice(private val context: Context, private val apiKey: String) {
         }
     }
 
-    private companion object { const val TAG = "VoiceDoubaoAsr" }
+    companion object {
+        private const val TAG = "VoiceDoubaoAsr"
+
+        /**
+         * Settings-page key check: open the same WebSocket with the same
+         * headers and full-client request, send a short silence frame,
+         * and report success only if the server accepts it without an
+         * error frame within the window. Never logs the key.
+         */
+        fun testConnection(context: Context, apiKey: String, onResult: (Boolean, String) -> Unit) {
+            if (apiKey.isBlank()) { onResult(false, "还没填 API Key"); return }
+            val probe = DoubaoVoice(context, apiKey)
+            val done = AtomicBoolean(false)
+            fun finish(ok: Boolean, msg: String) {
+                if (done.compareAndSet(false, true)) {
+                    runCatching { probe.ws?.cancel() }
+                    onResult(ok, msg)
+                }
+            }
+            val request = Request.Builder()
+                .url("wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async")
+                .header("X-Api-Key", apiKey)
+                .header("X-Api-Resource-Id", "volc.seedasr.sauc.duration")
+                .header("X-Api-Request-Id", UUID.randomUUID().toString())
+                .header("X-Api-Connect-Id", UUID.randomUUID().toString())
+                .build()
+            val client = OkHttpClient.Builder()
+                .connectTimeout(8, TimeUnit.SECONDS).readTimeout(0, TimeUnit.SECONDS).build()
+            probe.ws = client.newWebSocket(request, object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    webSocket.send(probe.frame(0x1, 0x1, probe.seq++, probe.gzip(probe.fullRequest())))
+                    webSocket.send(probe.frame(0x2, 0x1, probe.seq++, probe.gzip(ByteArray(3200))))
+                    thread(isDaemon = true) {
+                        Thread.sleep(1800)
+                        finish(true, "连接成功，API Key 能用")
+                    }
+                }
+                override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                    val data = bytes.toByteArray()
+                    if (data.size >= 2 && ((data[1].toInt() ushr 4) and 0xF) == 0xF) {
+                        var offset = 4
+                        val flags = data[1].toInt() and 0xF
+                        if (flags and 0x1 != 0 || flags and 0x2 != 0) offset += 4
+                        val code = if (data.size >= offset + 4)
+                            ByteBuffer.wrap(data, offset, 4).order(ByteOrder.BIG_ENDIAN).int else -1
+                        finish(false, "豆包拒绝连接（错误 $code），检查开通和 API Key")
+                    }
+                }
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    finish(false, "连接失败" + (response?.code?.let { "（HTTP $it）" } ?: "") +
+                        "，检查网络、开通和 API Key")
+                }
+            })
+            thread(isDaemon = true) {
+                Thread.sleep(10_000)
+                finish(false, "连接超时，检查网络后重试")
+            }
+        }
+    }
 }

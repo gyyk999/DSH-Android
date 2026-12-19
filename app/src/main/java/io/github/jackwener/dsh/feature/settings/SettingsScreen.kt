@@ -274,10 +274,10 @@ private fun GeneralSection(vm: SettingsViewModel) {
     SettingsGroupTitle("语音通话")
     SettingsCard {
         val call = remember { io.github.jackwener.dsh.feature.voice.VoiceCallController.get(context) }
-        SettingsRow("识别引擎", "小米系统引擎或豆包云端识别", divider = false, stacked = true) {
-            Segmented(listOf("小米系统引擎", "豆包云端识别"),
+        SettingsRow("识别引擎", "本地离线模型或豆包云端识别", divider = false, stacked = true) {
+            Segmented(listOf("本地离线模型", "豆包云端识别"),
                 if (call.engine == "doubao") 1 else 0,
-                { call.chooseEngine(if (it == 1) "doubao" else "system") })
+                { call.chooseEngine(if (it == 1) "doubao" else "offline") })
         }
         var showDoubaoKey by remember { mutableStateOf(false) }
         var doubaoKeyTick by remember { mutableStateOf(0) }
@@ -314,6 +314,23 @@ private fun GeneralSection(vm: SettingsViewModel) {
                     TextButton(onClick = { showDoubaoKey = false }) { Text("取消") }
                 })
         }
+        var doubaoTest by remember { mutableStateOf<String?>(null) }
+        var doubaoTesting by remember { mutableStateOf(false) }
+        SettingsRow("测试豆包连接",
+            doubaoTest ?: if (hasDoubaoKey) "点一下验证 API Key 能不能用" else "先填写 API Key",
+            onClick = if (hasDoubaoKey && !doubaoTesting) ({
+                doubaoTesting = true; doubaoTest = "正在连接豆包…"
+                val key = context.getSharedPreferences("voice_call", android.content.Context.MODE_PRIVATE)
+                    .getString("doubao_api_key", "") ?: ""
+                io.github.jackwener.dsh.feature.voice.DoubaoVoice.testConnection(context, key) { ok, msg ->
+                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                        doubaoTesting = false; doubaoTest = msg
+                    }
+                }
+            }) else null,
+            trailing = {
+                DIcon(R.drawable.dsw_chevron_right_outline, size = 14.dp, tint = Dsh.colors.labelTertiary)
+            })
         SettingsRow("朗读", "Edge 晓晓 · 自然")
     }
 }

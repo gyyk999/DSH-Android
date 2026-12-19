@@ -60,13 +60,6 @@ class VoiceInput internal constructor(private val context: Context, private val 
     private var offline: OfflineVoice.Session? = null
     private var offlineJob: Job? = null
 
-    init {
-        // Diagnostic: clear the old permanent system_failed ban. A system
-        // engine refusal now falls back for that attempt only, never forever.
-        context.getSharedPreferences("voice", Context.MODE_PRIVATE)
-            .edit().remove("system_failed").apply()
-    }
-
     private var recognizer: SpeechRecognizer? = null
     private var onDevice = false
     private var draft = ""
@@ -82,15 +75,11 @@ class VoiceInput internal constructor(private val context: Context, private val 
         // all refused on this device (Xiaomi), go straight to offline sherpa
         // instead of re-walking the chain. Never the RECOGNIZE_SPEECH activity:
         // its grey system "正在倾听" box is not our UI.
-        context.getSharedPreferences("voice", Context.MODE_PRIVATE)
-            .edit().remove("system_failed").apply()
         val services = serviceRecognizers()
         Log.i("VoiceSystemAsr", "composer services=" +
             services.joinToString { it.flattenToShortString() })
         if (services.isEmpty()) { dispatch(VoiceEvent.Start); startOffline(); return }
         dispatch(VoiceEvent.Start)
-        // Xiaomi system engine first (serviceRecognizers ranks it first);
-        // on-device recognizer is not preferred over it in this diagnostic.
         listen(onDevice = false, services, 0)
     }
 
@@ -99,7 +88,7 @@ class VoiceInput internal constructor(private val context: Context, private val 
         offlineJob = scope.launch(kotlinx.coroutines.Dispatchers.IO) {
             runCatching {
                 if (!OfflineVoice.ready(context)) {
-                    statusText = "首次使用：下载离线语音模型（约26MB）…"
+                    statusText = "首次使用：下载离线语音模型（约199MB）…"
                     OfflineVoice.download(context) { f -> statusText = "下载离线语音模型 ${(f * 100).toInt()}%" }
                 }
                 if (!OfflineVoice.isLoaded()) statusText = "加载离线语音模型…"
@@ -249,8 +238,7 @@ class VoiceInput internal constructor(private val context: Context, private val 
             .map { ComponentName(it.serviceInfo.packageName, it.serviceInfo.name) }.distinct().filter { it.packageName != context.packageName }
         val default = runCatching { Settings.Secure.getString(context.contentResolver, "voice_recognition_service") }.getOrNull()
             ?.let(ComponentName::unflattenFromString)
-        val ranked = listOf(SystemVoice.XIAOMI) +
-            listOfNotNull(all.firstOrNull { it == default }) +
+        val ranked = listOfNotNull(all.firstOrNull { it == default }) +
             PREFERRED.flatMap { p -> all.filter { it.packageName == p } }
         return (ranked + all).distinct()
     }

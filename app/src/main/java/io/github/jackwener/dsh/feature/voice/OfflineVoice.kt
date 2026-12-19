@@ -250,7 +250,7 @@ object OfflineVoice {
                     // never finalise or say 没听清 on the fragment.
                     val waitMore = endpoint && !eager &&
                         VoiceCallText.isIncompleteCommand(lastText) &&
-                        System.currentTimeMillis() - partialChangedAt < 1200
+                        System.currentTimeMillis() - partialChangedAt < 1600
                     if ((eager || endpoint) && !waitMore) {
                         android.util.Log.i("VoiceAudio", "endpoint eager=" + eager + " final-candidate=" + lastText)
                         stream.acceptWaveform(FloatArray(12800), 16000) // 0.8s tail flush
@@ -260,8 +260,8 @@ object OfflineVoice {
                         // Mis-trigger guard: the recogniser alone hallucinates on noise/TV.
                         // Only an utterance the VAD also heard as speech (or a clearly loud one)
                         // may become a command; segments are drained so they cannot pile up.
-                        val heardSpeech = speechFrames >= 1 || peakLevel >= 0.05f
-                        val strongSpeech = speechFrames >= 8 || peakLevel >= 0.08f
+                        val heardSpeech = speechFrames >= 1 || peakLevel >= 0.04f
+                        val strongSpeech = speechFrames >= 6 || peakLevel >= 0.06f
                         speechFrames = 0; peakLevel = 0f
                         runCatching { vad.clear() }
                         if (final.isNotEmpty() && heardSpeech) onUtterance(final)
@@ -314,7 +314,7 @@ object OfflineVoice {
         val recognizer = recognizerFor(dir(c), "encoder-epoch-99-avg-1.int8.onnx", "decoder-epoch-99-avg-1.onnx", "joiner-epoch-99-avg-1.int8.onnx")
         val vadDir = dir(c)
         val vad = Vad(null, VadModelConfig(
-            sileroVadModelConfig = SileroVadModelConfig(model = File(vadDir, "silero_vad.onnx").path, threshold = 0.4f),
+            sileroVadModelConfig = SileroVadModelConfig(model = File(vadDir, "silero_vad.onnx").path, threshold = 0.35f),
             sampleRate = 16000, numThreads = 1, provider = "cpu"))
         android.util.Log.i("VoiceAudio", "model=bilingual-original")
         cached = recognizer to vad

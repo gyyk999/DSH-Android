@@ -350,19 +350,19 @@ class VoiceCallController private constructor(private val appContext: Context) {
     val speaking: Boolean get() = speaker?.speaking == true
     val ttsChineseMissing: Boolean get() = speaker?.chineseMissing == true
 
-    private var systemSession: SystemVoice? = null
+    private var offlineSession: OfflineVoice.Session? = null
     private var doubaoSession: DoubaoVoice? = null
     private var listenGen = 0
-    /** Recognition engine: only "system" (Xiaomi) or "doubao" (cloud),
-     *  chosen in Settings, never on the call page. Any legacy value
-     *  (offline) migrates to the system engine. */
+    /** Recognition ear: only "offline" (local model) or "doubao" (cloud),
+     *  chosen in Settings, never on the call page. Legacy "system"
+     *  (Xiaomi, removed) migrates to Doubao cloud. */
     var engine by mutableStateOf(
         appContext.getSharedPreferences("voice_call", Context.MODE_PRIVATE)
-            .getString("call_engine", "system")
-            .takeIf { it == "doubao" } ?: "system")
+            .getString("call_engine", "doubao")
+            .takeIf { it == "offline" } ?: "doubao")
         private set
     val engineLabel: String get() =
-        if (engine == "doubao") "豆包云端识别" else "小米系统引擎"
+        if (engine == "doubao") "豆包云端识别" else "本地离线模型"
     /** One cross-fallback per call segment, so two failing engines
      *  cannot bounce between each other forever. */
     private var fallbackUsed = false
@@ -490,16 +490,12 @@ class VoiceCallController private constructor(private val appContext: Context) {
         requestFocus()
         observeLive(vm)
         islandLoop(vm)
-        // Diagnostic build: the old permanent system_failed ban is cleared,
-        // never re-armed. System engine failure falls back for this call only.
-        appContext.getSharedPreferences("voice", Context.MODE_PRIVATE)
-            .edit().remove("system_failed").apply()
         startListening()
     }
 
     /** Settings-page engine choice; restarts listening if a call is live. */
     fun chooseEngine(value: String) {
-        val next = if (value == "doubao") "doubao" else "system"
+        val next = if (value == "doubao") "doubao" else "offline"
         if (next == engine && active) return
         engine = next
         fallbackUsed = false
@@ -510,21 +506,21 @@ class VoiceCallController private constructor(private val appContext: Context) {
 
     private fun stopListening() {
         listenGen++
-        systemSession?.stop(); systemSession = null
+        offlineSession?.stop(); offlineSession = null
         doubaoSession?.stop(); doubaoSession = null
     }
 
     private fun startListening() {
-        if (engine == "doubao") startDoubaoListening() else startSystemListening()
+        if (engine == "doubao") startDoubaoListening() else startOfflineListening()
     }
 
     private fun startDoubaoListening() {
         val key = appContext.getSharedPreferences("voice_call", Context.MODE_PRIVATE)
             .getString("doubao_api_key", "") ?: ""
         if (key.isBlank()) {
-            note = "还没填豆包 API Key（设置里填），已切小米系统引擎"
-            engine = "system"
-            startSystemListening()
+            note = "还没填豆包 API Key（设置里填），已切本地离线模型"
+            engine = "offline"
+            startOfflineListening()
             return
         }
         preparing = "连接豆包云端识别…"
@@ -554,10 +550,10 @@ class VoiceCallController private constructor(private val appContext: Context) {
                 doubaoSession = null
                 if (!fallbackUsed) {
                     fallbackUsed = true
-                    engine = "system"
-                    note = reason + "，已切小米系统引擎"
-                    speaker?.announce("豆包识别没接上，已切系统识别。")
-                    startSystemListening()
+                    engine = "offline"
+                    note = reason + "，已切本地离线模型"
+                    speaker?.announce("豆包识别没接上，已切本地识别。")
+                    startOfflineListening()
                 } else {
                     note = reason + "（设置里换识别引擎后重试）"
                     speaker?.announce("识别没接上，去设置里换个引擎再试。")
@@ -566,51 +562,41 @@ class VoiceCallController private constructor(private val appContext: Context) {
         })
     }
 
-    private fun startSystemListening() {
-        preparing = "连接小米系统语音引擎…"
-        val sys = SystemVoice(appContext)
-        systemSession = sys
-        var readyOnce = false
-        sys.start(object : SystemVoice.Callbacks {
-            override fun onReady(component: android.content.ComponentName) {
-                if (!active || systemSession !== sys) return
-                preparing = null
-                if (!readyOnce) {
-                    readyOnce = true
-                    note = "小米系统引擎已连接（${component.packageName}）"
+    private fun startOfflineListening() {
+        val gen = listenGen
+        preparing = if (OfflineVoice.ready(appContext)) "加载本地离线模型…" else "下载本地离线模型…"
+        jobs += scope.launch(Dispatchers.IO) {
+            runCatching {
+                if (!OfflineVoice.ready(appContext)) {
+                    OfflineVoice.download(appContext) { f ->
+                        scope.launch { if (active && gen == listenGen) preparing = "下载本地离线模型 ${(f * 100).toInt()}%" }
+                    }
+                }
+                if (!active || gen != listenGen) return@launch
+                val session = OfflineVoice.create(appContext)
+                if (!active || gen != listenGen) return@launch
+                offlineSession = session
+                session.runContinuous(
+                    onReady = { scope.launch { if (active && gen == listenGen) { preparing = null; note = "本地离线模型已就绪" } } },
+                    onLevel = { v -> scope.launch {
+                        if (active && gen == listenGen) {
+                            level = v
+                            if (v >= VoiceCallText.LOUD_LEVEL) lastLoudAt = System.currentTimeMillis()
+                        }
+                    } },
+                    onPartial = { t -> scope.launch { if (active && gen == listenGen) handlePartial(t) } },
+                    onUtterance = { t -> scope.launch { if (active && gen == listenGen) onUtterance(t) } },
+                    onUnheard = { scope.launch { if (active && gen == listenGen) onUnheard() } })
+            }.onFailure { e ->
+                scope.launch {
+                    if (active && gen == listenGen) {
+                        preparing = null
+                        note = "本地离线模型启动失败：" + (e.message ?: "未知错误") + "（设置里可切豆包云端）"
+                        speaker?.announce("本地识别没接上，去设置里切豆包识别。")
+                    }
                 }
             }
-            override fun onLevel(level: Float) {
-                if (!active || systemSession !== sys) return
-                this@VoiceCallController.level = level
-                if (level >= VoiceCallText.LOUD_LEVEL) lastLoudAt = System.currentTimeMillis()
-            }
-            override fun onPartial(text: String) {
-                if (active && systemSession === sys) handlePartial(text)
-            }
-            override fun onFinal(text: String) {
-                if (active && systemSession === sys) onUtterance(text)
-            }
-            override fun onUnheard() {
-                if (active && systemSession === sys) this@VoiceCallController.onUnheard()
-            }
-            override fun onFatal(component: android.content.ComponentName?, error: Int) {
-                if (!active || systemSession !== sys) return
-                Log.e("VoiceSystemAsr", "fatal component=" +
-                    component?.flattenToShortString() + " error=$error " + SystemVoice.errorName(error))
-                systemSession = null
-                if (!fallbackUsed && hasDoubaoKey) {
-                    fallbackUsed = true
-                    engine = "doubao"
-                    note = "小米系统引擎拒绝（错误 $error），已切豆包云端识别"
-                    speaker?.announce("系统识别没接上，已切豆包识别。")
-                    startDoubaoListening()
-                } else {
-                    note = "小米系统引擎拒绝（错误 $error ${SystemVoice.errorName(error)}），去设置里切豆包识别"
-                    speaker?.announce("系统识别没接上，去设置里切豆包识别。")
-                }
-            }
-        })
+        }
     }
 
     /** Partial from either engine: echo gate, instant quick ops, barge-in. */
@@ -921,17 +907,17 @@ class VoiceCallController private constructor(private val appContext: Context) {
                     var waited = 0L
                     while (pkg != null && DshAccessibilityService.foregroundPackage.value != pkg &&
                         waited < 2_500 && gen == cancelGen && active) {
-                        delay(100); waited += 100
+                        delay(50); waited += 50
                     }
                     if (pkg != null && DshAccessibilityService.foregroundPackage.value != pkg) {
                         note = "${step.appName}没打开，你再说一次"
                         speaker?.announce("${step.appName}没打开，你再说一次。")
                         return@launch
                     }
-                    delay(250)
+                    delay(120)
                     if (seq.size == 1 && gen == cancelGen) speaker?.announce("已打开。")
                 } else if (i == seq.lastIndex && seq.size > 1) {
-                    delay(250)
+                    delay(120)
                     if (gen == cancelGen) speaker?.announce(step.label + "。")
                 }
             }
@@ -956,7 +942,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
         fun tapNode(fallback: Pair<Float, Float>?, rightSideOnly: Boolean = true, vararg words: String): Boolean {
             if (svc == null && fallback == null) return false
             if (fallback != null && svc != null) {
-                scope.launch(Dispatchers.IO) { svc.tap(w * fallback.first, h * fallback.second, 40) }
+                quickJobs += scope.launch(Dispatchers.IO) { svc.tap(w * fallback.first, h * fallback.second, 40) }
                 return true
             }
             val gen = cancelGen
@@ -983,7 +969,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
         }
         fun tapAt(x: Float, y: Float): Boolean {
             if (svc == null) return false
-            scope.launch(Dispatchers.IO) { svc.tap(w * x, h * y, 40) }; return true
+            quickJobs += scope.launch(Dispatchers.IO) { svc.tap(w * x, h * y, 40) }; return true
         }
         val fg = DshAccessibilityService.foregroundPackage.value
         val videoApp = fg in setOf("com.ss.android.ugc.aweme", "tv.danmaku.bili", "com.xingin.xhs")
@@ -1020,10 +1006,10 @@ class VoiceCallController private constructor(private val appContext: Context) {
             else -> {
                 if (svc == null) false else when (quick.kind) {
                     // "往下滑" = next video: finger swipes up. 220 ms, centre column.
-                    VoiceCallText.Quick.SWIPE_NEXT -> { scope.launch(Dispatchers.IO) { svc.swipe(w * 0.5f, h * 0.75f, w * 0.5f, h * 0.25f, 160) }; true }
-                    VoiceCallText.Quick.SWIPE_PREV -> { scope.launch(Dispatchers.IO) { svc.swipe(w * 0.5f, h * 0.25f, w * 0.5f, h * 0.75f, 160) }; true }
-                    VoiceCallText.Quick.SWIPE_LEFT -> { scope.launch(Dispatchers.IO) { svc.swipe(w * 0.82f, h * 0.5f, w * 0.18f, h * 0.5f, 160) }; true }
-                    VoiceCallText.Quick.SWIPE_RIGHT -> { scope.launch(Dispatchers.IO) { svc.swipe(w * 0.18f, h * 0.5f, w * 0.82f, h * 0.5f, 160) }; true }
+                    VoiceCallText.Quick.SWIPE_NEXT -> { quickJobs += scope.launch(Dispatchers.IO) { svc.swipe(w * 0.5f, h * 0.75f, w * 0.5f, h * 0.25f, 160) }; true }
+                    VoiceCallText.Quick.SWIPE_PREV -> { quickJobs += scope.launch(Dispatchers.IO) { svc.swipe(w * 0.5f, h * 0.25f, w * 0.5f, h * 0.75f, 160) }; true }
+                    VoiceCallText.Quick.SWIPE_LEFT -> { quickJobs += scope.launch(Dispatchers.IO) { svc.swipe(w * 0.82f, h * 0.5f, w * 0.18f, h * 0.5f, 160) }; true }
+                    VoiceCallText.Quick.SWIPE_RIGHT -> { quickJobs += scope.launch(Dispatchers.IO) { svc.swipe(w * 0.18f, h * 0.5f, w * 0.82f, h * 0.5f, 160) }; true }
                     VoiceCallText.Quick.BACK, VoiceCallText.Quick.CLOSE_COMMENTS ->
                         svc.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
                     VoiceCallText.Quick.HOME ->
@@ -1049,13 +1035,13 @@ class VoiceCallController private constructor(private val appContext: Context) {
                     VoiceCallText.Quick.SHARE ->
                         tapNode(if (fg == "com.ss.android.ugc.aweme") 0.92f to 0.865f else null, true, "分享")
                     VoiceCallText.Quick.REFRESH -> {
-                        scope.launch(Dispatchers.IO) { svc.swipe(w * 0.5f, h * 0.30f, w * 0.5f, h * 0.62f, 180) }; true
+                        quickJobs += scope.launch(Dispatchers.IO) { svc.swipe(w * 0.5f, h * 0.30f, w * 0.5f, h * 0.62f, 180) }; true
                     }
                     VoiceCallText.Quick.TAP_CENTER -> tapAt(0.5f, 0.45f)
                     VoiceCallText.Quick.SEARCH ->
                         tapNode(if (fg == "com.ss.android.ugc.aweme") 0.92f to 0.055f else null, false, "搜索")
                     VoiceCallText.Quick.PLAY_PAUSE -> if (videoApp) {
-                        scope.launch(Dispatchers.IO) { svc.tap(w * 0.5f, h * 0.45f, 40) }; true
+                        quickJobs += scope.launch(Dispatchers.IO) { svc.tap(w * 0.5f, h * 0.45f, 40) }; true
                     } else false
                     else -> false
                 }
@@ -1138,7 +1124,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
         /** After call start / an accepted command / a reply, follow-ups count as addressed. */
         private const val ENGAGED_MS = 45_000L
         /** After TTS ends, hearings this soon are treated as its tail. */
-        private const val ECHO_TAIL_MS = 1_500L
+        private const val ECHO_TAIL_MS = 2_000L
         @Volatile private var instance: VoiceCallController? = null
         fun get(context: Context): VoiceCallController =
             instance ?: synchronized(this) {
