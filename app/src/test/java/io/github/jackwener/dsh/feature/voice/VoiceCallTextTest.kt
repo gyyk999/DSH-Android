@@ -311,10 +311,10 @@ class VoiceCallTextTest {
         val speech = FloatArray(800) { if (it % 2 == 0) 0.3f else -0.3f }
         val passed = c2.process(speech)
         assertTrue(passed.max() > 0.2f)
-        // Near-silence is gated down.
+        // Weak tail syllables are NOT gated down any more.
         val c3 = VoiceCallText.MicConditioner()
         val quiet = c3.process(FloatArray(800) { if (it % 2 == 0) 0.004f else -0.004f })
-        assertTrue(quiet.max() < 0.004f)
+        assertTrue(quiet.max() >= 0.004f)
     }
 
     @Test fun intentGateAddressedExecutesSideTalkSilent() {
@@ -436,5 +436,14 @@ class VoiceCallTextTest {
         assertTrue(VoiceCallText.endpointQuietMs("帮我查一下最近微波辐射对心脏影响的文献") >= 550L)
         // Backchannel never barges in.
         assertFalse(VoiceCallText.isBargeInPartial("好的", listOf("正在朗读回复")))
+    }
+
+    @Test fun incompleteCommandWaitsForObject() {
+        assertTrue(VoiceCallText.isIncompleteCommand("打开"))
+        assertTrue(VoiceCallText.isIncompleteCommand("打开DS"))
+        assertTrue(VoiceCallText.isIncompleteCommand("帮我打开"))
+        assertTrue(!VoiceCallText.isIncompleteCommand("打开抖音"))
+        assertTrue(!VoiceCallText.isIncompleteCommand("打开DSH"))
+        assertTrue(!VoiceCallText.isIncompleteCommand("下滑"))
     }
 }

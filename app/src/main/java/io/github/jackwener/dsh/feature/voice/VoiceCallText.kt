@@ -763,9 +763,8 @@ object VoiceCallText {
 
     /**
      * Mic conditioning for the call: 80 Hz high-pass kills rumble/DC hum,
-     * a conservative gate attenuates only near-silence frames (soft speech
-     * and barge-in pass untouched), soft limiting stops plosive clipping.
-     * No AGC: it pumps room noise up between words.
+     * soft limiting stops plosive clipping. No gate and no fast AGC:
+     * both ate weak tail syllables; gain adapts slowly per sentence.
      */
     /** Software gain for a speech-frame RMS: VOICE_COMMUNICATION capture can
      *  arrive 20-50x quieter than MIC (near-talk AGC/NS), which reads as
@@ -783,6 +782,17 @@ object VoiceCallText {
             n.length <= 8 -> 280L
             else -> 550L
         }
+    }
+
+    /** Incomplete verb phrase whose object may still be coming
+     *  (打开 / 打开D / 打开DS): endpoint must wait, not finalise and
+     *  not say 没听清 -- the tail (抖音 / H) was being cut off. */
+    fun isIncompleteCommand(text: String): Boolean {
+        val n = normalize(text)
+        if (n.isEmpty()) return false
+        val core = n.removePrefix("帮我").removePrefix("请").removePrefix("给我")
+        return core in setOf("打开", "打开d", "打开ds", "打开迪", "打开迪艾", "打开一下", "开一下", "开") ||
+            core.endsWith("打开") && core.length <= 6
     }
 
     class MicConditioner {
@@ -807,11 +817,11 @@ object VoiceCallText {
             // within a sentence instead of pumping between words.
             if (rms >= 0.004f) {
                 val want = gainForRms(rms)
-                gain += (want - gain) * if (want > gain) 0.35f else 0.05f
+                gain += (want - gain) * if (want > gain) 0.05f else 0.01f // slow, sentence-level: no per-syllable pumping
             }
-            val gate = if (rms < 0.003f) 0.5f else 1f
+            // No low-level gate: it halved weak tail syllables (抖音/H).
             for (i in out.indices) {
-                var v = out[i] * gate * gain
+                var v = out[i] * gain
                 if (v > 0.9f) v = 0.9f + (v - 0.9f) * 0.2f
                 if (v < -0.9f) v = -0.9f + (v + 0.9f) * 0.2f
                 out[i] = v.coerceIn(-1f, 1f)

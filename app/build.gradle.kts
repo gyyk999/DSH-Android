@@ -133,7 +133,7 @@ dependencies {
     implementation(libs.shizuku.provider)
     implementation(libs.coil.compose)
     implementation(libs.markdown.m3)
-    implementation("com.github.k2-fsa.sherpa-onnx:sherpa-onnx:v1.13.5") // offline voice, model downloads on first use
+    implementation("com.github.k2-fsa.sherpa-onnx:sherpa-onnx:v2.0.1") // offline voice, model downloads on first use
     testImplementation(libs.junit)
     // Back-stack tests: the real nav graph on a TestNavHostController (Robolectric for the Android framework bits).
     testImplementation(libs.robolectric)

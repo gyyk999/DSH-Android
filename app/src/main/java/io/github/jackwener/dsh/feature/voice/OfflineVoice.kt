@@ -6,7 +6,6 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
-import android.media.audiofx.NoiseSuppressor
 import com.k2fsa.sherpa.onnx.EndpointConfig
 import com.k2fsa.sherpa.onnx.EndpointRule
 import com.k2fsa.sherpa.onnx.FeatureConfig
@@ -21,6 +20,8 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.TimeUnit
 import kotlin.math.sqrt
 
 /**
@@ -38,10 +39,23 @@ object OfflineVoice {
     // release; gh-proxy (China-reachable, Range-capable) first, then GitHub
     // direct, HuggingFace original, another proxy -- whichever is fastest.
     private const val GH = "https://github.com/gyyk999/DSH-Android/releases/download/voice-model-bilingual-v1/"
+    private const val GH_X = "https://github.com/gyyk999/DSH-Android/releases/download/voice-model-xasr480-v1/"
     private const val HF = "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20/resolve/main/"
     private data class ModelFile(val name: String, val size: Long, val sha256: String, val urls: List<String>)
     private fun mf(name: String, size: Long, sha: String) = ModelFile(name, size, sha,
         listOf("https://gh-proxy.com/" + GH + name, GH + name, HF + name, "https://ghproxy.net/" + GH + name))
+    private fun xf(name: String, size: Long, sha: String) = ModelFile(name, size, sha,
+        listOf("https://gh-proxy.com/" + GH_X + name, GH_X + name, "https://ghproxy.net/" + GH_X + name))
+    // X-ASR zh-en 480ms int8 (~169 MB): primary since 2026-12-19. The old
+    // bilingual model stays on disk untouched as rollback if X-ASR fails
+    // to load or download.
+    private val FILES_X = listOf(
+        xf("encoder.int8.onnx", 155278641, "908596dcc137a73b95be908ca55e88caa1b3dbbe8027c171615f4b0609c5eb1e"),
+        xf("decoder.onnx", 11309084, "a1cbc9eac2d5e3fb6617a218c67ad6daaa7f4e0fd225f08b2c22ab0413c8c257"),
+        xf("joiner.int8.onnx", 2581422, "aedb7fa697b2ab43f20499826fff7c997eea7d67db77be97769aeeeb726e63b3"),
+        xf("tokens.txt", 58806, "b818a60878b9aae978cbb8ad594acbd403d76d1af2e31ef4197c84e2dbdba27c"),
+        xf("silero_vad.onnx", 643854, "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6"),
+    )
     private val FILES = listOf(
         mf("encoder-epoch-99-avg-1.int8.onnx", 181895032, "8fa764187a261844f859d7143ebaa563af5d10adfece4c18a8f414c88cba2a9b"),
         mf("decoder-epoch-99-avg-1.onnx", 13876452, "2e3b5ec371f8899ee6acd829fd753ba45772df57a91bdf37cde3136354e7db7d"),
@@ -52,10 +66,13 @@ object OfflineVoice {
                 "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx",
                 "https://ghproxy.net/" + GH + "silero_vad.onnx")),
     )
-    private val TOTAL = FILES.sumOf { it.size }
+    private val TOTAL = FILES_X.sumOf { it.size }
     // Own dir: never mix with the zh-14M small model or old partial files.
-    fun dir(c: Context) = File(c.filesDir, "voice-model-bilingual").apply { mkdirs() }
-    fun ready(c: Context) = FILES.all { File(dir(c), it.name).length() == it.size }
+    fun dir(c: Context) = File(c.filesDir, "voice-model-xasr480").apply { mkdirs() }
+    fun oldDir(c: Context) = File(c.filesDir, "voice-model-bilingual").apply { mkdirs() }
+    fun xReady(c: Context) = FILES_X.all { File(dir(c), it.name).length() == it.size }
+    fun oldReady(c: Context) = FILES.all { File(oldDir(c), it.name).length() == it.size }
+    fun ready(c: Context) = xReady(c) // X-ASR is primary; download() falls back to bilingual on failure
 
     /**
      * Blocking multi-source download with byte progress 0..1; call off the
@@ -63,13 +80,21 @@ object OfflineVoice {
      * retries (tap mic again). Throws with a user-readable reason.
      */
     fun download(c: Context, onProgress: (Float) -> Unit) {
-        val d = dir(c)
-        fun onDisk() = FILES.sumOf { f ->
+        if (xReady(c)) { onProgress(1f); return }
+        try { downloadFiles(dir(c), FILES_X, onProgress) }
+        catch (e: Exception) {
+            if (oldReady(c)) { android.util.Log.w("VoiceAudio", "xasr download failed, rollback bilingual: " + e.message); onProgress(1f); return }
+            throw e
+        }
+    }
+    private fun downloadFiles(d: File, files: List<ModelFile>, onProgress: (Float) -> Unit) {
+        val total = files.sumOf { it.size }
+        fun onDisk() = files.sumOf { f ->
             val out = File(d, f.name); val part = File(d, f.name + ".part")
             when { out.length() == f.size -> f.size; part.length() in 1 until f.size -> part.length(); else -> 0L }
         }
-        onProgress(onDisk().toFloat() / TOTAL)
-        for (f in FILES) {
+        onProgress(onDisk().toFloat() / total)
+        for (f in files) {
             val out = File(d, f.name)
             if (out.length() == f.size) continue
             if (out.exists()) out.delete()
@@ -78,7 +103,7 @@ object OfflineVoice {
             val errors = mutableListOf<String>()
             for (url in f.urls) {
                 if (part.length() == f.size) break
-                runCatching { fetch(url, part, f.size) { onProgress(onDisk().toFloat() / TOTAL) } }
+                runCatching { fetch(url, part, f.size) { onProgress(onDisk().toFloat() / total) } }
                     .onFailure { errors += hostOf(url) + ": " + (it.message ?: it.javaClass.simpleName) }
             }
             check(part.length() == f.size) {
@@ -86,7 +111,7 @@ object OfflineVoice {
             }
             check(sha256(part) == f.sha256) { part.delete(); "模型文件校验失败（${f.name}），已删除坏文件，点此重新下载" }
             check(part.renameTo(out)) { "模型文件保存失败（${f.name}），点此重试" }
-            onProgress(onDisk().toFloat() / TOTAL)
+            onProgress(onDisk().toFloat() / total)
         }
     }
 
@@ -158,7 +183,7 @@ object OfflineVoice {
                 }
             } finally {
                 runCatching { rec.stop() }; rec.release(); record = null
-                stream.acceptWaveform(FloatArray(4800), 16000) // tail padding flushes last tokens
+                stream.acceptWaveform(FloatArray(12800), 16000) // 0.8s tail padding flushes last tokens
                 while (recognizer.isReady(stream)) recognizer.decode(stream)
                 val text = recognizer.getResult(stream).text.trim().ifEmpty { lastText }
                 stream.release()
@@ -184,13 +209,24 @@ object OfflineVoice {
             val aec = runCatching {
                 if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(rec.audioSessionId)?.apply { enabled = true } else null
             }.getOrNull()
-            val ns = runCatching {
-                if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(rec.audioSessionId)?.apply { enabled = true } else null
-            }.getOrNull()
+            // NS deliberately OFF: VOICE_COMMUNICATION already applies vendor
+            // processing; stacking NoiseSuppressor ate weak tail syllables.
             android.util.Log.i("VoiceAudio", "aec=" + (aec?.enabled ?: false) +
-                " ns=" + (ns?.enabled ?: false) + " rate=" + rec.sampleRate)
+                " ns=off rate=" + rec.sampleRate)
             rec.startRecording(); onReady()
-            val buf = ShortArray(480) // 30 ms: partials (and quick commands on them) land sooner
+            // Capture thread only reads into a ring queue; decode runs here.
+            // Same-thread decode stalls used to overflow AudioRecord silently.
+            val queue = ArrayBlockingQueue<FloatArray>(64) // ~1.9 s
+            @Volatile var droppedFrames = 0
+            val producer = Thread {
+                val buf = ShortArray(480)
+                while (!stopped) {
+                    val n = runCatching { rec.read(buf, 0, buf.size) }.getOrDefault(-1)
+                    if (n <= 0) { if (stopped) break else continue }
+                    val frame = FloatArray(n) { buf[it] / 32768f }
+                    if (!queue.offer(frame)) { queue.poll(); droppedFrames++; queue.offer(frame) }
+                }
+            }.apply { isDaemon = true; name = "voice-capture"; start() }
             val conditioner = VoiceCallText.MicConditioner()
             var stream = recognizer.createStream()
             var lastText = ""
@@ -198,14 +234,19 @@ object OfflineVoice {
             var partialChangedAt = 0L // semantic endpoint: complete short command + brief quiet = done
             var peakLevel = 0f
             try {
+                var lastLevelAt = 0L; var lastLogAt = 0L
                 while (!stopped) {
-                    val n = rec.read(buf, 0, buf.size)
-                    if (n <= 0) continue
-                    // High-pass + gate + soft limit: rumble/static down,
-                    // soft speech and barge-in untouched (no AGC pumping).
-                    val samples = conditioner.process(FloatArray(n) { buf[it] / 32768f })
+                    val raw = queue.poll(100, TimeUnit.MILLISECONDS) ?: continue
+                    val preRms = sqrt(raw.map { it * it }.average()).toFloat()
+                    val samples = conditioner.process(raw)
                     val level = sqrt(samples.map { it * it }.average()).toFloat().coerceIn(0f, 1f)
-                    onLevel(level); if (level > peakLevel) peakLevel = level
+                    val nowMs = System.currentTimeMillis()
+                    if (nowMs - lastLevelAt >= 100) { lastLevelAt = nowMs; onLevel(level) }
+                    if (level > peakLevel) peakLevel = level
+                    if (nowMs - lastLogAt >= 1000) { lastLogAt = nowMs
+                        android.util.Log.i("VoiceAudio", "preRms=" + preRms + " postRms=" + level +
+                            " gain=" + conditioner.gain + " vadFrames=" + speechFrames +
+                            " dropped=" + droppedFrames + " partial=" + lastText) }
                     vad.acceptWaveform(samples)
                     if (runCatching { vad.isSpeechDetected() }.getOrDefault(false)) speechFrames++
                     stream.acceptWaveform(samples, 16000)
@@ -223,8 +264,16 @@ object OfflineVoice {
                             VoiceCallText.endpointQuietMs(lastText) &&
                         (VoiceCallText.quickSequence(lastText) != null ||
                             VoiceCallText.isStopCommand(lastText))
-                    if (eager || recognizer.isEndpoint(stream)) {
-                        stream.acceptWaveform(FloatArray(4800), 16000)
+                    val endpoint = recognizer.isEndpoint(stream)
+                    // Incomplete verb phrase (打开/打开DS): keep feeding real
+                    // audio up to 1.2 s of quiet so the object (抖音/H) lands;
+                    // never finalise or say 没听清 on the fragment.
+                    val waitMore = endpoint && !eager &&
+                        VoiceCallText.isIncompleteCommand(lastText) &&
+                        System.currentTimeMillis() - partialChangedAt < 1200
+                    if ((eager || endpoint) && !waitMore) {
+                        android.util.Log.i("VoiceAudio", "endpoint eager=" + eager + " final-candidate=" + lastText)
+                        stream.acceptWaveform(FloatArray(12800), 16000) // 0.8s tail flush
                         while (recognizer.isReady(stream)) recognizer.decode(stream)
                         val final = recognizer.getResult(stream).text.trim().ifEmpty { lastText }
                         stream.release(); stream = recognizer.createStream(); lastText = ""
@@ -240,9 +289,9 @@ object OfflineVoice {
                     }
                 }
             } finally {
-                runCatching { rec.stop() }; rec.release(); record = null
+                stopped = true; runCatching { rec.stop() }; rec.release(); record = null
                 runCatching { stream.release() }
-                runCatching { aec?.release() }; runCatching { ns?.release() }
+                runCatching { aec?.release() }
             }
         }
 
@@ -269,27 +318,31 @@ object OfflineVoice {
         // Drop the zh-14M small model and old partial leftovers; never loaded again.
         runCatching { File(c.filesDir, "voice-model-zh14m").deleteRecursively() }
         runCatching { File(c.filesDir, "voice-model").deleteRecursively() }
-        val d = dir(c)
-        // NOTE: no acoustic hotwords / modified_beam_search here. That
-        // combination aborted natively inside sherpa on device
-        // (2026-12-19 voice-full: app crashed on launch because VoiceInput
-        // preloads this recognizer; a native abort cannot be caught by
-        // runCatching). Command vocabulary bias lives in the correction
-        // table + quick router instead, which cannot crash the process.
-        val recognizer = OnlineRecognizer(null, OnlineRecognizerConfig(
+        // NOTE: no acoustic hotwords / modified_beam_search (native abort
+        // on device 2026-12-19). Greedy search only.
+        fun recognizerFor(d: File, enc: String, dec: String, join: String) = OnlineRecognizer(null, OnlineRecognizerConfig(
             featConfig = FeatureConfig(sampleRate = 16000, featureDim = 80),
             modelConfig = OnlineModelConfig(
                 transducer = OnlineTransducerModelConfig(
-                    encoder = File(d, "encoder-epoch-99-avg-1.int8.onnx").path,
-                    decoder = File(d, "decoder-epoch-99-avg-1.onnx").path,
-                    joiner = File(d, "joiner-epoch-99-avg-1.int8.onnx").path),
+                    encoder = File(d, enc).path, decoder = File(d, dec).path, joiner = File(d, join).path),
                 tokens = File(d, "tokens.txt").path, numThreads = 4, provider = "cpu"),
             endpointConfig = EndpointConfig(
-                rule1 = EndpointRule(false, 0.7f, 0f), rule2 = EndpointRule(true, 0.28f, 0f), rule3 = EndpointRule(false, 0f, 20f)), // rule2: 说完约0.5s自动确认;短指令在partial上已先执行,不等切句
+                rule1 = EndpointRule(false, 0.7f, 0f), rule2 = EndpointRule(true, 0.8f, 0f), rule3 = EndpointRule(false, 0f, 20f)), // rule2 0.8s: 0.28s cut 打开抖音->打开, 打开DSH->打开DS
             enableEndpoint = true, decodingMethod = "greedy_search"))
+        val useX = xReady(c)
+        val recognizer = try {
+            if (useX) recognizerFor(dir(c), "encoder.int8.onnx", "decoder.onnx", "joiner.int8.onnx")
+            else recognizerFor(oldDir(c), "encoder-epoch-99-avg-1.int8.onnx", "decoder-epoch-99-avg-1.onnx", "joiner-epoch-99-avg-1.int8.onnx")
+        } catch (e: Exception) {
+            if (!useX || !oldReady(c)) throw e
+            android.util.Log.w("VoiceAudio", "xasr load failed, rollback bilingual: " + e.message)
+            recognizerFor(oldDir(c), "encoder-epoch-99-avg-1.int8.onnx", "decoder-epoch-99-avg-1.onnx", "joiner-epoch-99-avg-1.int8.onnx")
+        }
+        val vadDir = if (useX) dir(c) else oldDir(c)
         val vad = Vad(null, VadModelConfig(
-            sileroVadModelConfig = SileroVadModelConfig(model = File(d, "silero_vad.onnx").path, threshold = 0.4f),
+            sileroVadModelConfig = SileroVadModelConfig(model = File(vadDir, "silero_vad.onnx").path, threshold = 0.4f),
             sampleRate = 16000, numThreads = 1, provider = "cpu"))
+        android.util.Log.i("VoiceAudio", "model=" + if (useX) "x-asr-480ms" else "bilingual-rollback")
         cached = recognizer to vad
         return Session(recognizer, vad)
     }
