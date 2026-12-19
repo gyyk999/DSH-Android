@@ -75,9 +75,6 @@ internal object ReturnToConversation {
         "没找到", "失败", "没打开", "打不开", "无法打开", "没成功", "出错了", "没有找到",
     )
 
-    fun shouldReturn(userText: String, replyText: String, toolNames: List<String>, failed: Boolean): Boolean =
-        shouldReturn(userText, replyText, toolNames.map { ToolUse(it) }, failed)
-
     fun shouldReturn(userText: String, replyText: String, tools: List<ToolUse>, failed: Boolean): Boolean {
         val mainTools = tools.filter { isMainScreen(it) }
         if (mainTools.isEmpty()) return false
