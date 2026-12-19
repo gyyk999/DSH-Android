@@ -174,7 +174,8 @@ object OfflineVoice {
          */
         @SuppressLint("MissingPermission")
         fun runContinuous(onReady: () -> Unit, onLevel: (Float) -> Unit,
-                          onPartial: (String) -> Unit, onUtterance: (String) -> Unit) {
+                          onPartial: (String) -> Unit, onUtterance: (String) -> Unit,
+                          onUnheard: () -> Unit = {}) {
             val minBuf = AudioRecord.getMinBufferSize(16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
             val rec = AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, 16000,
                 AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf, 16000))
@@ -192,6 +193,7 @@ object OfflineVoice {
             var stream = recognizer.createStream()
             var lastText = ""
             var speechFrames = 0 // Silero VAD frames that heard real speech in this utterance
+            var partialChangedAt = 0L // semantic endpoint: complete short command + brief quiet = done
             var peakLevel = 0f
             try {
                 while (!stopped) {
@@ -207,8 +209,18 @@ object OfflineVoice {
                     stream.acceptWaveform(samples, 16000)
                     while (recognizer.isReady(stream)) recognizer.decode(stream)
                     val text = recognizer.getResult(stream).text.trim()
-                    if (text.isNotEmpty() && text != lastText) { lastText = text; onPartial(text) }
-                    if (recognizer.isEndpoint(stream)) {
+                    if (text.isNotEmpty() && text != lastText) {
+                        lastText = text; partialChangedAt = System.currentTimeMillis(); onPartial(text)
+                    }
+                    // Semantic eager endpoint: a complete basic command or
+                    // stop word, unchanged for 220 ms in quiet, is finished
+                    // -- do not wait out the acoustic trailing silence.
+                    // Long/query speech keeps the normal endpoint.
+                    val eager = lastText.isNotEmpty() && level < 0.02f &&
+                        System.currentTimeMillis() - partialChangedAt > 220 &&
+                        (VoiceCallText.quickSequence(lastText) != null ||
+                            VoiceCallText.isStopCommand(lastText))
+                    if (eager || recognizer.isEndpoint(stream)) {
                         stream.acceptWaveform(FloatArray(4800), 16000)
                         while (recognizer.isReady(stream)) recognizer.decode(stream)
                         val final = recognizer.getResult(stream).text.trim().ifEmpty { lastText }
@@ -216,9 +228,12 @@ object OfflineVoice {
                         // Mis-trigger guard: the recogniser alone hallucinates on noise/TV.
                         // Only an utterance the VAD also heard as speech (or a clearly loud one)
                         // may become a command; segments are drained so they cannot pile up.
-                        val heardSpeech = speechFrames >= 1 || peakLevel >= 0.05f; speechFrames = 0; peakLevel = 0f
+                        val heardSpeech = speechFrames >= 1 || peakLevel >= 0.05f
+                        val strongSpeech = speechFrames >= 8 || peakLevel >= 0.08f
+                        speechFrames = 0; peakLevel = 0f
                         runCatching { vad.clear() }
                         if (final.isNotEmpty() && heardSpeech) onUtterance(final)
+                        else if (final.isEmpty() && strongSpeech) onUnheard()
                     }
                 }
             } finally {
@@ -252,6 +267,14 @@ object OfflineVoice {
         runCatching { File(c.filesDir, "voice-model-zh14m").deleteRecursively() }
         runCatching { File(c.filesDir, "voice-model").deleteRecursively() }
         val d = dir(c)
+        // Acoustic hotwords (P1): command/app vocabulary biased in decoding
+        // itself, not only corrected after. Needs modified beam search.
+        val hotwords = File(d, "hotwords.txt").apply {
+            writeText(listOf("打开抖音","打开微信","关闭抖音","往下滑","往上滑","下滑","上滑",
+                "打开评论区","评论区","点赞","回消息","续火花","热榜","热搜","返回","不用了",
+                "算了","关注","收藏","分享","刷新","截图","回桌面","暂停","播放")
+                .joinToString("\n") + "\n")
+        }
         val recognizer = OnlineRecognizer(null, OnlineRecognizerConfig(
             featConfig = FeatureConfig(sampleRate = 16000, featureDim = 80),
             modelConfig = OnlineModelConfig(
@@ -262,7 +285,8 @@ object OfflineVoice {
                 tokens = File(d, "tokens.txt").path, numThreads = 4, provider = "cpu"),
             endpointConfig = EndpointConfig(
                 rule1 = EndpointRule(false, 0.7f, 0f), rule2 = EndpointRule(true, 0.35f, 0f), rule3 = EndpointRule(false, 0f, 20f)), // rule2: 说完约0.5s自动确认;短指令在partial上已先执行,不等切句
-            enableEndpoint = true, decodingMethod = "greedy_search"))
+            enableEndpoint = true, decodingMethod = "modified_beam_search",
+            maxActivePaths = 4, hotwordsFile = hotwords.path, hotwordsScore = 2.0f))
         val vad = Vad(null, VadModelConfig(
             sileroVadModelConfig = SileroVadModelConfig(model = File(d, "silero_vad.onnx").path, threshold = 0.4f),
             sampleRate = 16000, numThreads = 1, provider = "cpu"))

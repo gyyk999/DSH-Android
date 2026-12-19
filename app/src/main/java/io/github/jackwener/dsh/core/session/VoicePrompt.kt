@@ -1,25 +1,25 @@
 package io.github.jackwener.dsh.core.session
 
 /**
- * Marker + dual-channel instruction appended to voice utterances.
- * The full instruction is sent once per call/session; later utterances carry
- * only [MARKER] (the instruction stays in context), so a call does not pay
- * the full prompt on every sentence. Everything user-facing (bubble, title,
- * copy, queue, draft, classification) strips from the marker on.
+ * Marker + single spoken-reply instruction appended to voice utterances.
+ * Calls have ONE version only (Evan, 2026-12-19): the reply itself is the
+ * spoken answer, shown on screen as-is -- no oral/screen dual channel.
+ * Full instruction once per call/session; later only [MARKER].
+ * Everything user-facing (bubble, title, copy, queue, draft,
+ * classification) strips from the marker on.
  */
 object VoicePrompt {
     const val MARKER = "\n[voice]"
     const val FULL = MARKER +
-        " Dual-channel reply: spoken part, blank line, then screen part. Keep the two separate." +
-        " Spoken tiers: action done = 1 sentence; greeting/casual/simple = 1-2 short colloquial" +
-        " sentences; person/topic lookup = 3-5 sentences; list = key points only." +
-        " Result first, one idea per sentence, whole sentences, natural pauses, like a person talking," +
-        " no service-desk phrases, no labelled bullets or field labels in either part" +
-        " (identity/purpose merged into one brief paragraph; lists only when asked or content is a list)." +
-        " Person = identity/work/why known, topic = conclusion/cause/impact;" +
-        " rankings top 3, short lists complete, steps = total+first+last." +
-        " Screen part: same content in natural prose, fuller detail after the spoken part." +
-        " Read Tencent Hunyuan as Chinese, DSH and AI as letters; numbers in spoken Chinese."
+        " Voice call: reply with ONE short spoken answer only, no second screen version," +
+        " no headings, bullets or field labels. Tiers: action = 1 brief sentence" +
+        " (say the process briefly, e.g. opening, then done); greeting/simple = 1-2 sentences;" +
+        " person/topic lookup = 3-5 sentences; list = key points only" +
+        " (rankings top 3, short lists complete, steps = total+first+last)." +
+        " Result first, one idea per sentence, like a person talking, no service-desk phrases," +
+        " identity/purpose merged into one brief paragraph." +
+        " Reply in Chinese only, no English sentences; Tencent Hunyuan read as Chinese," +
+        " DSH and AI as letters; numbers in spoken Chinese."
     const val SHORT = MARKER
 
     private val LEGACY = "\n（语音通话中，双通道回复："

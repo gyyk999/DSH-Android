@@ -301,10 +301,11 @@ object VoiceCallText {
                         }
                     }
                     val riskLine = bodyParts.firstOrNull { part -> RISK_WORDS.any { part.contains(it) } }
-                    val spokenParts = topped + listOfNotNull(riskLine?.takeIf { it !in topped })
+                    val spokenParts = (topped + listOfNotNull(riskLine?.takeIf { it !in topped })).take(5)
                     var spoken = spokenParts.joinToString("")
                     if (!spoken.endsWith("。") && !spoken.endsWith("！") && !spoken.endsWith("？")) spoken += "。"
-                    return SpokenPlan(numbersForSpeech(spoken), bodyParts.filter { it !in spokenParts })
+                    // Single spoken version: nothing held back as a screen part.
+                    return SpokenPlan(numbersForSpeech(spoken), emptyList())
                 }
             }
         }
@@ -565,6 +566,12 @@ object VoiceCallText {
             .replace(Regex("\\bAndroid\\b", RegexOption.IGNORE_CASE), "安卓")
             .replace(Regex("\\bDeepSeek\\b", RegexOption.IGNORE_CASE), "深度求索")
             .replace("Wi-Fi", "WiFi", ignoreCase = true)
+            // English gate: calls answer in Chinese. Unapproved English
+            // words (model bursting into English) are dropped, not read;
+            // DSH/AI/OK/WiFi/PPT/APP survive as letters below.
+            .replace(Regex("(?<![A-Za-z])[A-Za-z]{3,}(?![A-Za-z])")) { m ->
+                if (m.value.uppercase() in setOf("DSH", "WIFI", "PPT", "APP", "QQ")) m.value else ""
+            }
             .replace("DSH", "D S H")
             .replace(Regex("(?<![A-Za-z])AI(?![A-Za-z])"), "A I")
             .replace(Regex("(?<![A-Za-z])OK(?![A-Za-z])", RegexOption.IGNORE_CASE), "O K")
@@ -904,6 +911,11 @@ object VoiceCallText {
         "回消西" to "回消息", "回信息" to "回消息", "回复信息" to "回消息",
         "关比" to "关闭", "关调" to "关掉", "不用啦" to "不用了", "算啦" to "算了",
         "关住" to "关注", "收仓" to "收藏", "分想" to "分享", "刷星" to "刷新",
+        "评论去" to "评论区", "平论区" to "评论区", "点赞区" to "点赞",
+        "关掉抖阴" to "关掉抖音", "打开抖阴评论" to "打开抖音评论",
+        "没听清" to "没听清", "听不清" to "听不清",
+        "下滑一下" to "下滑", "上滑一下" to "上滑",
+        "热榜第一" to "热榜第一", "续个火花" to "续火花",
     )
 
     /** Fold common ASR mishearings of command words/apps; leaves other text untouched. */
@@ -999,6 +1011,73 @@ object VoiceCallText {
                 }
             }
         }
+    }
+
+    /**
+     * Compound basic op as a local sequence, no model: "打开抖音评论区" =
+     * open Douyin, then comments. Returns the steps, or a single quick
+     * command as a one-step list; null = not a basic op (model handles it).
+     */
+    fun quickSequence(text: String): List<QuickCommand>? {
+        quickCommand(text)?.let { return listOf(it) }
+        val n = normalize(correctHeard(text))
+            .removePrefix("帮我").removePrefix("请你").removePrefix("请")
+        for ((app, _) in QUICK_APPS) {
+            for (open in listOf("打开$app", "开启$app", "进$app", "去$app", "开$app")) {
+                if (!n.startsWith(open) || n.length == open.length) continue
+                val rest = n.removePrefix(open).removePrefix("的").removeSuffix("吧")
+                val step = when (rest) {
+                    "评论区", "评论", "的评论区", "的评论" -> QuickCommand(Quick.COMMENTS, label = "评论区打开了")
+                    "消息", "私信" -> QuickCommand(Quick.REPLY, label = "消息打开了")
+                    "搜索" -> QuickCommand(Quick.SEARCH, label = "搜索打开了")
+                    "下滑", "往下滑" -> QuickCommand(Quick.SWIPE_NEXT, label = "已下滑")
+                    "点赞" -> QuickCommand(Quick.LIKE, label = "已点赞")
+                    else -> null
+                }
+                if (step != null) return listOf(
+                    QuickCommand(Quick.OPEN_APP, app, "已打开$app"), step)
+            }
+        }
+        return null
+    }
+
+    /**
+     * Brief process narration for a local sequence, the way Evan approved:
+     * "打开抖音评论区" -> 好，正在打开抖音。/ 已打开，正在进评论区。/
+     * 评论区打开了。 One short line per step, nothing after done.
+     * Single basic ops stay silent (the action itself is the feedback);
+     * only opening an app / a chain narrates.
+     */
+    fun narrationFor(seq: List<QuickCommand>): List<String> {
+        if (seq.size == 1) {
+            val q = seq[0]
+            return if (q.kind == Quick.OPEN_APP) listOf("好，正在打开${q.appName}。", "已打开。")
+            else emptyList()
+        }
+        val lines = mutableListOf<String>()
+        seq.forEachIndexed { i, q ->
+            when {
+                i == 0 && q.kind == Quick.OPEN_APP -> lines += "好，正在打开${q.appName}。"
+                q.kind == Quick.COMMENTS -> { lines += "已打开，正在进评论区。"; lines += "评论区打开了。" }
+                q.kind == Quick.REPLY -> { lines += "已打开，正在进消息。"; lines += "消息打开了。" }
+                q.kind == Quick.SEARCH -> { lines += "已打开，正在进搜索。"; lines += "搜索打开了。" }
+                else -> lines += q.label + "。"
+            }
+        }
+        return lines
+    }
+
+    /**
+     * Heard speech that reads as addressed but could not be understood:
+     * short, no command/query signal, not clear side talk. The call says
+     * 没听清，你再说一下 once -- never bounces back to typing.
+     */
+    fun isUnclearHeard(text: String): Boolean {
+        val n = normalize(text)
+        if (n.isEmpty() || isNoiseUtterance(text)) return true
+        if (hasCommandSignal(n) || STRONG_QUERY.any { it in n }) return false
+        if (SIDE_TALK.any { it in n } || NARRATIVE_STARTS.any { n.startsWith(it) }) return false
+        return n.length <= 8 && addressScore(text, engaged = true) < 2
     }
 
     // ---- Call island (灵动岛) ----

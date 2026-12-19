@@ -8,6 +8,7 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.provider.Settings
+import android.util.Log
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.compose.animation.core.animateFloatAsState
@@ -279,6 +280,20 @@ class VoiceCallController private constructor(private val appContext: Context) {
     private var fastFinalSkipText = ""
     private var fastFinalSkipAt = 0L
     private var lastReplyAt = 0L
+    /** Cancel preemption generation: bumped by 不用了/算了/new basic op.
+     *  Queued quick steps and the cancelled turn's late reply check it. */
+    private var cancelGen = 0
+    private var suppressNextReply = false
+    private var lastUnheardAt = 0L
+    private var quickJobs = mutableListOf<Job>()
+    /** Screen cache (P1): last accessibility snapshot + package + time,
+     *  so 评论/点赞 do not full-scan the tree on every command. */
+    private var cachedSnapshot: io.github.jackwener.dsh.service.ScreenSnapshot? = null
+    private var cachedPkg: String? = null
+    private var cachedAt = 0L
+    private fun latency(stage: String, sinceMs: Long) {
+        Log.i("VoiceLatency", stage + " " + (System.currentTimeMillis() - sinceMs) + "ms")
+    }
     private var focusRequest: AudioFocusRequest? = null
     /** Adaptive spoken detail (barge-in shortens, 继续 lengthens), persisted. */
     private var detailScale: Float = appContext.getSharedPreferences("voice_call", Context.MODE_PRIVATE)
@@ -342,8 +357,8 @@ class VoiceCallController private constructor(private val appContext: Context) {
                         // moves the moment it is recognised. Echo of our own
                         // TTS and a pending approval card block it; side talk
                         // never matches a whole-utterance quick command.
-                        val quick = VoiceCallText.quickCommand(partial)
-                        if (quick != null && (VoiceCallText.normalize(partial) != fastPartialText ||
+                        val quickSeq = VoiceCallText.quickSequence(partial)
+                        if (quickSeq != null && (VoiceCallText.normalize(partial) != fastPartialText ||
                                 System.currentTimeMillis() - fastPartialAt > 900) &&
                             !(speaking && VoiceCallText.isEchoOfAny(partial, speaker?.queuedTexts.orEmpty())) &&
                             callLive?.hasPendingRequest != true) {
@@ -351,12 +366,13 @@ class VoiceCallController private constructor(private val appContext: Context) {
                             fastPartialAt = System.currentTimeMillis()
                             // A new basic op cancels whatever the model was
                             // still doing (e.g. hunting how to close Douyin).
-                            if (callLive?.running == true) vm?.stop()
+                            if (callLive?.running == true) { cancelGen++; suppressNextReply = true; vm?.stop() }
                             fastFinalSkipText = fastPartialText
                             fastFinalSkipAt = System.currentTimeMillis()
                             if (speaking) speaker?.stop()
                             lastHeard = partial; lastAcceptedAt = System.currentTimeMillis()
-                            runQuick(quick)
+                            latency("partial-to-dispatch", fastPartialAt)
+                            runSequence(quickSeq)
                         }
                         // 停 heard mid-sentence interrupts at once, without
                         // waiting for the endpoint silence.
@@ -368,7 +384,8 @@ class VoiceCallController private constructor(private val appContext: Context) {
                             adapt(-1); speaker?.stop()
                         }
                     } },
-                    onUtterance = { t -> scope.launch { onUtterance(t) } })
+                    onUtterance = { t -> scope.launch { onUtterance(t) } },
+                    onUnheard = { scope.launch { onUnheard() } })
             }.onFailure { e ->
                 scope.launch {
                     if (active) { note = (e.message ?: "语音识别启动失败") + "（挂断后重新点通话重试）"; preparing = null }
@@ -462,7 +479,11 @@ class VoiceCallController private constructor(private val appContext: Context) {
                         "user/message" -> { speaker?.stop(); spokenRemaining = emptyList() }
                         "assistant/message" -> {
                             val text = textOf(e.data.o("message")?.get("content"))
-                            if (text.isNotBlank()) { lastReply = text; lastReplyAt = System.currentTimeMillis(); spokenRemaining = speaker?.speakReply(text, detailScale).orEmpty() }
+                            if (suppressNextReply) {
+                                // Cancelled turn's late reply: generation
+                                // invalidated by 不用了, never spoken.
+                                suppressNextReply = false
+                            } else if (text.isNotBlank()) { lastReply = text; lastReplyAt = System.currentTimeMillis(); spokenRemaining = speaker?.speakReply(text, detailScale).orEmpty() }
                         }
                         "app/error" -> speaker?.announce("出错了，请看屏幕。")
                     }
@@ -492,8 +513,10 @@ class VoiceCallController private constructor(private val appContext: Context) {
         // 停/等一下: stop speech, the run and any queued action, whatever the state.
         if (VoiceCallText.isStopCommand(text)) {
             lastHeard = text
+            cancelGen++
+            quickJobs.forEach { it.cancel() }; quickJobs.clear()
             speaker?.stop()
-            if (live.running) vm.stop()
+            if (live.running) { suppressNextReply = true; vm.stop() }
             note = "已停。继续说下一件事就行"
             return
         }
@@ -507,7 +530,16 @@ class VoiceCallController private constructor(private val appContext: Context) {
             (lastReplyAt > 0 && now - lastReplyAt < ENGAGED_MS) ||
             spokenRemaining.isNotEmpty()
         if (VoiceCallText.intentGate(text, busy = live.running || speaking, engaged = engaged) ==
-            VoiceCallText.Gate.IGNORE) return
+            VoiceCallText.Gate.IGNORE) {
+            // Addressed but not understood: say so once, never bounce to
+            // typing. Clear side talk (isUnclearHeard false) stays silent.
+            if (engaged && !live.running && !speaking && VoiceCallText.isUnclearHeard(text) &&
+                now - lastUnheardAt > 6_000) {
+                lastUnheardAt = now
+                speaker?.announce("没听清，你再说一下。")
+            }
+            return
+        }
         if (speaking) speaker?.stop()
         if (VoiceCallText.looksSensitive(text)) {
             note = "密码/验证码不要语音输入，请在屏幕上自己填"
@@ -533,9 +565,9 @@ class VoiceCallController private constructor(private val appContext: Context) {
             now - fastFinalSkipAt < 4_000) { fastFinalSkipText = ""; return }
         // Instant screen ops that arrived as a final (partial missed):
         // run locally, no model turn, stay in the current app.
-        VoiceCallText.quickCommand(text)?.let { quick ->
-            if (live.running) vm.stop()
-            if (runQuick(quick)) {
+        VoiceCallText.quickSequence(text)?.let { seq ->
+            if (live.running) { cancelGen++; suppressNextReply = true; vm.stop() }
+            if (runSequence(seq)) {
                 lastHeard = text; lastAcceptedAt = now; spokenRemaining = emptyList()
                 return
             }
@@ -551,6 +583,48 @@ class VoiceCallController private constructor(private val appContext: Context) {
         vm.sendTo(target, text + suffix, now = live.running)
     }
 
+
+    /** Speech was heard but nothing recognised: brief 没听清, no typing bounce. */
+    private fun onUnheard() {
+        if (!active || speaking) return
+        val now = System.currentTimeMillis()
+        val engaged = now - callStartedAt < ENGAGED_MS ||
+            (lastAcceptedAt > 0 && now - lastAcceptedAt < ENGAGED_MS)
+        if (!engaged || callLive?.running == true) return
+        if (now - lastUnheardAt < 6_000) return
+        lastUnheardAt = now
+        speaker?.announce("没听清，你再说一下。")
+    }
+
+    /**
+     * Local deterministic router: run a basic-op sequence step by step
+     * (streaming actions), narrating the process briefly. A cancel
+     * (generation bump) stops remaining steps at once.
+     */
+    private fun runSequence(seq: List<VoiceCallText.QuickCommand>): Boolean {
+        if (seq.size == 1) {
+            val ok = runQuick(seq[0])
+            if (ok) VoiceCallText.narrationFor(seq).forEach { speaker?.announce(it) }
+            return ok
+        }
+        val gen = cancelGen
+        val lines = VoiceCallText.narrationFor(seq)
+        var lineIdx = 0
+        quickJobs += scope.launch {
+            for ((i, step) in seq.withIndex()) {
+                if (gen != cancelGen || !active) return@launch
+                if (lineIdx < lines.size) speaker?.announce(lines[lineIdx++])
+                val t0 = System.currentTimeMillis()
+                if (!runQuick(step)) { note = "没找到入口，你再说一次"; return@launch }
+                latency("step-" + step.kind, t0)
+                // Let the opened app settle before the next step taps it.
+                if (step.kind == VoiceCallText.Quick.OPEN_APP) delay(1_100)
+                else delay(350)
+            }
+            if (gen == cancelGen && lineIdx < lines.size) speaker?.announce(lines[lineIdx])
+        }
+        return true
+    }
 
     /**
      * Run a quick screen op straight through accessibility. True when it
@@ -568,8 +642,16 @@ class VoiceCallController private constructor(private val appContext: Context) {
         // the instant fallback when no labelled node is found.
         fun tapNode(fallback: Pair<Float, Float>?, rightSideOnly: Boolean = true, vararg words: String): Boolean {
             if (svc == null && fallback == null) return false
-            scope.launch(Dispatchers.IO) {
-                val hit = svc?.let { runCatching { it.snapshot() }.getOrNull() }?.elements
+            val gen = cancelGen
+            quickJobs += scope.launch(Dispatchers.IO) {
+                if (gen != cancelGen) return@launch
+                val fgNow = DshAccessibilityService.foregroundPackage.value
+                val snap = if (cachedSnapshot != null && cachedPkg == fgNow &&
+                    System.currentTimeMillis() - cachedAt < 3_000) cachedSnapshot
+                else svc?.let { runCatching { it.snapshot() }.getOrNull() }
+                    .also { cachedSnapshot = it; cachedPkg = fgNow; cachedAt = System.currentTimeMillis() }
+                if (gen != cancelGen) return@launch
+                val hit = snap?.elements
                     ?.firstOrNull { e ->
                         val label = listOfNotNull(e.text, e.desc).joinToString(" ")
                         words.any { it in label } && (!rightSideOnly || e.x > w * 0.55f)

@@ -248,7 +248,8 @@ class VoiceCallTextTest {
             "续上了。\n\n火花已续，连续天数和好友名单都在这里，细节很多很多。删除失败的那一项需要确认。")
         assertTrue(plan.spoken.startsWith("续上了。"))
         assertTrue(plan.spoken.contains("删除失败"))
-        assertTrue(plan.remaining.isNotEmpty())
+        // Single spoken version: no screen part held back.
+        assertTrue(plan.remaining.isEmpty())
         assertTrue(VoiceCallText.adaptDetail(1f, -1) < 1f)
         assertTrue(VoiceCallText.adaptDetail(1f, 1) > 1f)
         assertEquals(0.85f, VoiceCallText.adaptDetail(0.85f, -1))
@@ -353,5 +354,28 @@ class VoiceCallTextTest {
         assertTrue(VoiceCallText.normalizeForSpeech("由 Tencent Hunyuan 驱动，DSH 和 AI")
             .contains("腾讯混元"))
         assertTrue(VoiceCallText.normalizeForSpeech("我是 DSH").contains("D S H"))
+    }
+
+    @Test fun compoundSequenceNarrationEnglishGateUnclear() {
+        val seq = VoiceCallText.quickSequence("打开抖音评论区")!!
+        assertEquals(2, seq.size)
+        assertEquals(VoiceCallText.Quick.OPEN_APP, seq[0].kind)
+        assertEquals(VoiceCallText.Quick.COMMENTS, seq[1].kind)
+        assertEquals(listOf("好，正在打开抖音。", "已打开，正在进评论区。", "评论区打开了。"),
+            VoiceCallText.narrationFor(seq))
+        assertEquals(listOf("好，正在打开抖音。", "已打开。"),
+            VoiceCallText.narrationFor(VoiceCallText.quickSequence("打开抖音")!!))
+        // Single basic ops narrate nothing.
+        assertTrue(VoiceCallText.narrationFor(VoiceCallText.quickSequence("往下滑")!!).isEmpty())
+        assertEquals(null, VoiceCallText.quickSequence("查一下抖音热榜"))
+        // English gate: bursting into English is dropped, DSH/AI stay.
+        val gated = VoiceCallText.normalizeForSpeech("好的 this is a long English sentence 我是 DSH 和 AI")
+        assertFalse(gated.contains("English"))
+        assertTrue(gated.contains("D S H"))
+        assertTrue(VoiceCallText.normalizeForSpeech("由 Tencent Hunyuan 驱动").contains("腾讯混元"))
+        // Unclear addressed speech vs clear side talk.
+        assertTrue(VoiceCallText.isUnclearHeard("那个啥"))
+        assertFalse(VoiceCallText.isUnclearHeard("你吃饭了吗"))
+        assertFalse(VoiceCallText.isUnclearHeard("打开抖音"))
     }
 }
