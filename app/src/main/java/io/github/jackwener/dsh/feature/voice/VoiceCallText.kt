@@ -157,6 +157,11 @@ object VoiceCallText {
             .replace("请告诉我", "跟我说").replace("随时告诉我", "跟我说")
             .replace("如需", "需要的话").replace("无法", "没法")
             .replace("请检查", "你看一下").replace("建议你", "你可以")
+            .replace("很高兴为你服务，", "").replace("很高兴为你服务。", "")
+            .replace("有什么我可以帮你的尽管理说", "要弄啥直接说")
+            .replace("有什么需要我帮忙的吗", "要弄啥直接说")
+            .replace("有什么需要我帮忙的", "要弄啥直接说")
+            .replace("一个运行在", "运行在")
             .replace("还有什么可以帮你的吗", "还要弄别的吗")
             .replace("还有什么需要帮助的吗", "还要弄别的吗")
             .replace(Regex("^第[一二三四五六七八九十\\d]+[，,、]\\s*"), "")
@@ -205,6 +210,12 @@ object VoiceCallText {
      */
     private fun listSummary(md: String, items: List<String>): Pair<String, List<String>>? {
         if (items.size < 3) return null
+        // Identity/location/purpose labelled bullets read as one summary
+        // paragraph, never item by item.
+        if (items.all { Regex("^(身份|位置|用途|功能|介绍)[：:]").containsMatchIn(it) }) {
+            val joined = items.joinToString("，") { it.replace(Regex("^(身份|位置|用途|功能|介绍)[：:]\\s*"), "") }
+            return (joined.trimEnd('。') + "。") to emptyList()
+        }
         fun title(item: String): String {
             var t = item.substringBefore(" —").substringBefore("—").substringBefore(" - ")
             t = t.replace(Regex("[（(](?:[a-zA-Z0-9_.\-/]{4,})[）)]"), "").trim().trimEnd('，', '、', '：', ':')
@@ -546,7 +557,14 @@ object VoiceCallText {
     /** Text shaped for a TTS engine: symbols become words or pauses. */
     fun normalizeForSpeech(text: String): String {
         var s = numbersForSpeech(text)
-        s = s.replace("Wi-Fi", "WiFi", ignoreCase = true)
+        // Professional names read as a person would: Tencent Hunyuan is
+        // 腾讯混元, while DSH / AI stay as letters (below).
+        s = s.replace(Regex("Tencent\\s+Hunyuan", RegexOption.IGNORE_CASE), "腾讯混元")
+            .replace(Regex("\\bHunyuan\\b", RegexOption.IGNORE_CASE), "混元")
+            .replace(Regex("\\bTencent\\b", RegexOption.IGNORE_CASE), "腾讯")
+            .replace(Regex("\\bAndroid\\b", RegexOption.IGNORE_CASE), "安卓")
+            .replace(Regex("\\bDeepSeek\\b", RegexOption.IGNORE_CASE), "深度求索")
+            .replace("Wi-Fi", "WiFi", ignoreCase = true)
             .replace("DSH", "D S H")
             .replace(Regex("(?<![A-Za-z])AI(?![A-Za-z])"), "A I")
             .replace(Regex("(?<![A-Za-z])OK(?![A-Za-z])", RegexOption.IGNORE_CASE), "O K")
@@ -642,7 +660,7 @@ object VoiceCallText {
     }
 
     /** One breath: long enough to sound like speech, short enough to stream. */
-    const val CHUNK_MAX = 34
+    const val CHUNK_MAX = 30
 
     /** Flat rate/pitch: changing them per queued chunk made the voice
      * hoarse/static-y. Naturalness comes from graded pauses only. */
@@ -653,7 +671,7 @@ object VoiceCallText {
             trimmed.endsWith("！") || trimmed.endsWith("!") -> 300L
             trimmed.endsWith("。") -> 300L
             trimmed.endsWith("；") || trimmed.endsWith(";") -> 220L
-            trimmed.endsWith("，") || trimmed.endsWith(",") -> 160L
+            trimmed.endsWith("，") || trimmed.endsWith(",") -> 190L
             trimmed.endsWith("、") -> 100L
             else -> 180L
         }

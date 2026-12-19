@@ -195,6 +195,9 @@ class VoiceCallTextTest {
         assertEquals("十四点整", VoiceCallText.numbersForSpeech("14:00"))
         assertEquals("百分之八十二", VoiceCallText.numbersForSpeech("82%"))
         assertEquals("百分之八十二点五", VoiceCallText.numbersForSpeech("82.5%"))
+        assertTrue(VoiceCallText.normalizeForSpeech("由 Tencent Hunyuan 驱动，DSH 和 AI")
+            .contains("腾讯混元"))
+        assertTrue(VoiceCallText.normalizeForSpeech("我是 DSH").contains("D S H"))
         assertEquals("二零二六年", VoiceCallText.numbersForSpeech("2026年"))
         assertEquals("三个", VoiceCallText.numbersForSpeech("3个"))
         assertEquals("两个", VoiceCallText.numbersForSpeech("2个"))
@@ -347,5 +350,8 @@ class VoiceCallTextTest {
         assertTrue(VoiceCallText.numbersForSpeech("2026-12-19凌晨").startsWith("二零二六年十二月十九日"))
         assertEquals("七点零级", VoiceCallText.numbersForSpeech("7.0级"))
         assertEquals("百分之八十二点五", VoiceCallText.numbersForSpeech("82.5%"))
+        assertTrue(VoiceCallText.normalizeForSpeech("由 Tencent Hunyuan 驱动，DSH 和 AI")
+            .contains("腾讯混元"))
+        assertTrue(VoiceCallText.normalizeForSpeech("我是 DSH").contains("D S H"))
     }
 }
