@@ -825,7 +825,7 @@ class SessionStore @Inject constructor(
         val outcome = awaitCard(sessionId, PendingApproval(key, sessionId, tool, callId, p.s("reason"), args, risk, risk != Risk.dangerous), key, approvals, deferred) {
             // Screen-control approval: pop straight back to the conversation.
             // Non-screen approval: island/notification only, never yank back.
-            if (isScreenControl(sessionId, tool, args)) {
+            if (isScreenControl(sessionId, tool, args) || isVoiceTurn(sessionId)) {
                 if (!isViewed(sessionId) || !AppVisibility.isForeground) bringToConversation(sessionId)
             } else if (!AppVisibility.isForeground) {
                 announceWaiting(sessionId, context.getString(R.string.notif_approval_title), context.getString(R.string.notif_approval_text, tool))
@@ -892,7 +892,7 @@ class SessionStore @Inject constructor(
         val deferred = CompletableDeferred<JsonElement>()
         questions[key] = deferred
         return awaitCard(owner, PendingQuestion(key, owner, qs), key, questions, deferred) {
-            if (isScreenControl(owner, null)) {
+            if (isScreenControl(owner, null) || isVoiceTurn(owner)) {
                 if (!isViewed(owner) || !AppVisibility.isForeground) bringToConversation(owner)
             } else if (!AppVisibility.isForeground) {
                 announceWaiting(owner, context.getString(R.string.notif_question_title), qs.firstOrNull()?.text)
@@ -932,7 +932,7 @@ class SessionStore @Inject constructor(
         val deferred = CompletableDeferred<Boolean>()
         permissions[key] = deferred
         return awaitCard(owner, PendingPermission(key, owner, toolName, permissionIdFor(what), what), key, permissions, deferred) {
-            if (isScreenControl(owner, toolName)) {
+            if (isScreenControl(owner, toolName) || isVoiceTurn(owner)) {
                 if (!isViewed(owner) || !AppVisibility.isForeground) bringToConversation(owner)
             } else if (!AppVisibility.isForeground) {
                 announceWaiting(owner, context.getString(R.string.perm_card_strip), what)
@@ -1030,6 +1030,12 @@ class SessionStore @Inject constructor(
         return turnToolUses(sessionId).any { ReturnToConversation.isMainScreen(it) }
     }
 
+    /** Latest user utterance of [sessionId] came from a voice call (marker intact in the raw event). */
+    private fun isVoiceTurn(sessionId: String): Boolean =
+        flowOf(sessionId).value.events.lastOrNull {
+            it.type == "user/message" && it.data.o("source")?.s("kind") == "user"
+        }?.let { VoicePrompt.isVoice(textOf(it.data["content"])) } == true
+
     private fun screenArgOf(arguments: String?): String? =
         arguments?.let { runCatching { parseArgs(it)?.s("screen") }.getOrNull() }
 
@@ -1087,8 +1093,13 @@ class SessionStore @Inject constructor(
             // with a report, failures and explicit asks return. Background
             // work (code, PPT, agent screen) never yanks the user back.
             val lastTurn = Projector.conversation(live.events, running = false).turns.lastOrNull()
+            // Raw user text (voice marker intact) so voice turns are told
+            // apart from typed ones; the projected bubble text is stripped.
+            val rawUser = live.events.lastOrNull {
+                it.type == "user/message" && it.data.o("source")?.s("kind") == "user"
+            }?.let { textOf(it.data["content"]) } ?: lastTurn?.user?.text.orEmpty()
             val shouldReturn = lastTurn != null && ReturnToConversation.shouldReturn(
-                userText = lastTurn.user?.text.orEmpty(),
+                userText = rawUser,
                 replyText = lastTurn.reply?.text.orEmpty(),
                 tools = turnToolUses(sessionId),
                 failed = lastTurn.status == TurnStatus.Failed || lastTurn.status == TurnStatus.MaxTokens ||

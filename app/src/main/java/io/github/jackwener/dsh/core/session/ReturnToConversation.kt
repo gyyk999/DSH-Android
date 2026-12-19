@@ -15,6 +15,12 @@ package io.github.jackwener.dsh.core.session
  * - otherwise the screen work is done and has something to report: come back.
  * DSH's own approval/permission/question/takeover cards are handled by
  * SessionStore, not by reply keywords here.
+ *
+ * Voice-call turns (Evan 2026-12-19): screen operation never returns on
+ * its own -- he stays in the app and keeps directing by voice (打开/下滑/
+ * 评论/点赞/查热榜 alike). Only failure/stuck, an explicit need for him
+ * (incl. authorization asks in the reply; DSH cards via SessionStore), or
+ * his own "回来/回对话" brings him back. Typed turns keep the rules above.
  */
 internal object ReturnToConversation {
     val SCREEN_CONTROL_TOOLS = setOf(
@@ -75,16 +81,28 @@ internal object ReturnToConversation {
         "没找到", "失败", "没打开", "打不开", "无法打开", "没成功", "出错了", "没有找到",
     )
 
+    // His explicit "come back" in a voice call. Bare 回来 only as the
+    // command itself (回来/你回来/先回来吧), not 滑回来/拉回来.
+    private val RETURN_COMMAND = Regex(
+        "(回对话|回到对话|返回对话|回聊天|回到聊天|回界面|回到界面|^(你|先|给我|赶紧)?回来(吧|啊|呀)?$|(你|先|给我)回来)",
+    )
+
     fun shouldReturn(userText: String, replyText: String, tools: List<ToolUse>, failed: Boolean): Boolean {
+        val voice = VoicePrompt.isVoice(userText)
+        val user = VoicePrompt.strip(userText).trim().lowercase()
+        // He said come back: come back, tools or not.
+        if (voice && RETURN_COMMAND.containsMatchIn(user)) return true
         val mainTools = tools.filter { isMainScreen(it) }
         if (mainTools.isEmpty()) return false
-        val user = VoicePrompt.strip(userText).trim().lowercase()
         val reply = replyText
         // Failure: the turn itself, the final tool erroring, or a tool error
         // the reply reports as failure (a recovered mid-turn error is not one).
         val toolFailed = mainTools.last().isError ||
             (mainTools.any { it.isError } && FAILURE_PHRASES.any { it in reply })
         if (failed || toolFailed) return true
+        // Voice call: stay in the app and keep directing; only failure
+        // (above), an explicit need/authorization ask, or his 回来 returns.
+        if (voice) return NEED_USER_PHRASES.any { it in reply }
         // Navigation / ride / payment still running: stay on that page, even
         // when it asks for password/confirmation there (DSH's own cards pop
         // back through SessionStore instead).

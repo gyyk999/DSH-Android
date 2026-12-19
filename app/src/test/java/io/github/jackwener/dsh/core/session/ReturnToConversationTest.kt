@@ -88,6 +88,34 @@ class ReturnToConversationTest {
             "帮我登录淘宝", "请输入验证码。", listOf(tool("screen_tap")), false))
     }
 
+    @Test fun voiceCallOperationStays() {
+        fun v(text: String) = text + VoicePrompt.SHORT
+        // Continuous directing: every step stays in the app.
+        assertFalse(ReturnToConversation.shouldReturn(v("打开抖音"), "已打开抖音。", listOf(tool("app_launch")), false))
+        assertFalse(ReturnToConversation.shouldReturn(v("往下滑"), "已下滑。", listOf(tool("screen_swipe")), false))
+        assertFalse(ReturnToConversation.shouldReturn(v("打开评论"), "评论区已打开。", listOf(tool("screen_tap")), false))
+        assertFalse(ReturnToConversation.shouldReturn(v("点个赞"), "已点赞。", listOf(tool("screen_tap")), false))
+        assertFalse(ReturnToConversation.shouldReturn(v("查一下热榜"), "今日热榜前三条是……", listOf(tool("screen_read")), false))
+        assertFalse(ReturnToConversation.shouldReturn(v("帮我续火花"), "续上了。", listOf(tool("screen_tap")), false))
+        // 滑回来 is an operation, not the come-back command.
+        assertFalse(ReturnToConversation.shouldReturn(v("往上滑回来"), "已滑回。", listOf(tool("screen_swipe")), false))
+        // Typed equivalents keep the old rules.
+        assertTrue(ReturnToConversation.shouldReturn("往下滑", "已下滑。", listOf(tool("screen_swipe")), false))
+        assertTrue(ReturnToConversation.shouldReturn("查一下热榜", "今日热榜前三条是……", listOf(tool("screen_read")), false))
+    }
+
+    @Test fun voiceCallReturnsOnlyWhenToldOrStuck() {
+        fun v(text: String) = text + VoicePrompt.SHORT
+        assertTrue(ReturnToConversation.shouldReturn(v("回来"), "好的。", emptyList(), false))
+        assertTrue(ReturnToConversation.shouldReturn(v("回对话"), "好的。", listOf(tool("screen_tap")), false))
+        assertTrue(ReturnToConversation.shouldReturn(v("你先回来吧"), "好的。", listOf(tool("screen_tap")), false))
+        // Failure / stuck / authorization ask still return in a call.
+        assertTrue(ReturnToConversation.shouldReturn(v("往下滑"), "", listOf(tool("screen_swipe")), true))
+        assertTrue(ReturnToConversation.shouldReturn(v("打开评论"), "没找到评论按钮。", listOf(tool("screen_tap", error = true)), false))
+        assertTrue(ReturnToConversation.shouldReturn(v("帮我登录"), "请授权后继续。", listOf(tool("screen_tap")), false))
+        assertTrue(ReturnToConversation.shouldReturn(v("往下滑"), "卡住了，需要你处理。", listOf(tool("screen_swipe")), false))
+    }
+
     @Test fun voicePromptStrip() {
         assertEquals("打开抖音", VoicePrompt.strip("打开抖音" + VoicePrompt.FULL))
         assertEquals("打开抖音", VoicePrompt.strip("打开抖音" + VoicePrompt.SHORT))

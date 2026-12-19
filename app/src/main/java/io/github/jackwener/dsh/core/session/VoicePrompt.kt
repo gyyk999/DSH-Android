@@ -18,6 +18,9 @@ object VoicePrompt {
 
     private val LEGACY = "\n（语音通话中，双通道回复："
 
+    /** Whether [text] is a voice-call utterance (carries the marker/legacy suffix). */
+    fun isVoice(text: String): Boolean = MARKER in text || LEGACY in text
+
     /** The user's own words, without the voice instruction (new or legacy long form). */
     fun strip(text: String): String {
         val cut = listOf(text.indexOf(MARKER), text.indexOf(LEGACY))
