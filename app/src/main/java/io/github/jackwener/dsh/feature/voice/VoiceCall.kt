@@ -89,7 +89,14 @@ import java.util.Locale
  * broke the breath (the static Evan heard). Volume 0.92 avoids clipping.
  * One reply at a time: a new reply or user turn replaces queued speech.
  */
-private class Speaker(private val context: Context, private val scope: CoroutineScope) {
+private class Speaker(
+    private val context: Context,
+    private val scope: CoroutineScope,
+    /** Mouth choice from Settings: "edge" (Xiaoxiao) or "system". */
+    private val mouth: () -> String,
+    /** Edge failure reason, shown to the user; never silently fall back. */
+    private val onMouthError: (String) -> Unit,
+) {
     private var edgeJob: Job? = null
     private var edgeSession: EdgeTtsSession? = null
     var speaking by mutableStateOf(false)
@@ -228,29 +235,34 @@ private class Speaker(private val context: Context, private val scope: Coroutine
         queuedTextsState = chunks
         currentText = chunks.first()
         speaking = true
-        run {
-            val gen = generation
-            val session = EdgeTtsSession(chunks.joinToString("\n"))
-            edgeSession = session
-            edgeJob = scope.launch {
-                try {
-                    session.run { if (gen == generation) chineseMissing = false }
-                    if (gen == generation) finishSpeech()
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
-                } catch (e: EdgeTtsException) {
-                    // Failure before any sound: fall back to system voice;
-                    // after speech started, never repeat the reply.
-                    if (gen == generation) {
-                        if (e.playedAudio) finishSpeech() else enqueueOrWait(chunks)
-                    }
-                } catch (t: Throwable) {
-                    if (gen == generation) enqueueOrWait(chunks)
-                } finally {
-                    if (gen == generation) { edgeSession = null; edgeJob = null }
-                }
-            }
+        if (mouth() != "edge") {
+            enqueueOrWait(chunks)
             return
+        }
+        val gen = generation
+        val session = EdgeTtsSession(chunks.joinToString("\n"))
+        edgeSession = session
+        edgeJob = scope.launch {
+            try {
+                session.run { if (gen == generation) chineseMissing = false }
+                if (gen == generation) finishSpeech()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: EdgeTtsException) {
+                // No silent system-voice substitution: report the reason
+                // so a broken Edge mouth is visible, not masked.
+                if (gen == generation) {
+                    onMouthError(e.message ?: "Edge 语音失败")
+                    finishSpeech()
+                }
+            } catch (t: Throwable) {
+                if (gen == generation) {
+                    onMouthError("Edge 语音失败：${t.message ?: t.javaClass.simpleName}")
+                    finishSpeech()
+                }
+            } finally {
+                if (gen == generation) { edgeSession = null; edgeJob = null }
+            }
         }
     }
 
@@ -363,6 +375,25 @@ class VoiceCallController private constructor(private val appContext: Context) {
         private set
     val engineLabel: String get() =
         if (engine == "doubao") "豆包云端识别" else "本地离线模型"
+    /** Mouth: only "edge" (Edge Xiaoxiao) or "system" (system voice),
+     *  chosen in Settings. Default Edge, as Evan picked Xiaoxiao natural. */
+    var mouth by mutableStateOf(
+        appContext.getSharedPreferences("voice_call", Context.MODE_PRIVATE)
+            .getString("call_mouth", "edge")
+            .takeIf { it == "system" } ?: "edge")
+        private set
+    /** Last Edge failure reason, shown in Settings and on the call. */
+    var mouthError by mutableStateOf<String?>(null)
+        private set
+    fun chooseMouth(value: String) {
+        val next = if (value == "system") "system" else "edge"
+        if (next == mouth) return
+        mouth = next
+        mouthError = null
+        appContext.getSharedPreferences("voice_call", Context.MODE_PRIVATE)
+            .edit().putString("call_mouth", mouth).apply()
+        speaker?.stop()
+    }
     /** One cross-fallback per call segment, so two failing engines
      *  cannot bounce between each other forever. */
     private var fallbackUsed = false
@@ -480,7 +511,10 @@ class VoiceCallController private constructor(private val appContext: Context) {
         unheardStreak = 0; fallbackUsed = false; phase = VoiceCallText.CallPhase.LISTENING
         phaseSince = callStartedAt; phaseCandidate = null; phaseCandidateTicks = 0
         baselineSeq = vm.live.value.events.maxOfOrNull { it.seq } ?: 0L
-        speaker = Speaker(appContext, scope)
+        speaker = Speaker(appContext, scope, mouth = { mouth }, onMouthError = { reason ->
+            mouthError = reason
+            note = reason + "（设置里可切系统语音）"
+        })
         VoiceCallService.onHangup = { scope.launch { end() } }
         // The call owns this conversation's island from here (CallIslandGate): drop any running /
         // completed island already up, and SessionStore suppresses new ones until hangup.

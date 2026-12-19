@@ -37,17 +37,16 @@ import kotlin.concurrent.thread
  * Microsoft Edge Read Aloud neural TTS (the free service behind edge-tts):
  * one short reply per WebSocket, MP3 frames decoded and played as they arrive
  * so speech starts on the first chunk instead of after the whole download.
- * Any failure before audible output is reported with playedAudio=false and
- * the caller falls back to the system voice; a failure after speech started
- * is not retried, so the user never hears the same reply twice.
+ * Failures are reported to the caller with their reason. The caller must
+ * not silently substitute the system voice: the mouth is an explicit
+ * Settings choice (system voice or Edge Xiaoxiao).
  */
 internal class EdgeTtsException(message: String, val playedAudio: Boolean, cause: Throwable? = null) :
     IOException(message, cause)
 
 internal object EdgeTtsProtocol {
-    // Fixed read-aloud voice: Edge Xiaoxiao at the previous natural
-    // settings (-5% rate, neutral pitch). Do not retune. System TTS is
-    // only the failure fallback.
+    // Edge mouth: Xiaoxiao at the previous natural settings (-5% rate,
+    // neutral pitch). Do not retune.
     const val VOICE = "zh-CN-XiaoxiaoNeural"
     const val DEFAULT_RATE = "-5%"
     const val DEFAULT_PITCH = "+0Hz"
@@ -177,32 +176,23 @@ internal object EdgeTtsProtocol {
             "Content-Type:application/json; charset=utf-8\r\n" +
             "Path:speech.config\r\n\r\n" +
             "{\"context\":{\"synthesis\":{\"audio\":{\"metadataoptions\":{" +
-            "\"sentenceBoundaryEnabled\":\"false\",\"wordBoundaryEnabled\":\"false\"}," +
+            "\"sentenceBoundaryEnabled\":\"true\",\"wordBoundaryEnabled\":\"false\"}," +
             "\"outputFormat\":\"audio-24khz-48kbitrate-mono-mp3\"}}}}\r\n"
 
     /**
-     * SSML for one reply. [text] carries one breath-sized chunk per line;
-     * chunks become explicit breaks so Xiaoxiao pauses where a person
-     * would instead of rushing a run-on, while audio still streams back
-     * chunk by chunk. Rate +5% matches the sample Evan picked.
+     * SSML for one reply, byte-for-byte the shape edge-tts sends
+     * (mkssml): xml:lang='en-US' even for Chinese voices, plain escaped
+     * text, no <break> elements. The previous zh-CN + break-tag variant
+     * diverged from every working client; Edge audio never arrived,
+     * which the caller then masked by falling back to the system voice.
      */
     fun ssmlMessage(requestId: String, timestamp: String, text: String,
         voice: String = VOICE, rate: String = DEFAULT_RATE, pitch: String = DEFAULT_PITCH): String {
         fun escape(chunk: String) = chunk.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
             .replace("\"", "&quot;").replace("'", "&apos;")
-        val chunks = text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
-        val body = chunks.mapIndexed { index, chunk ->
-            val pause = when {
-                index == chunks.lastIndex -> ""
-                chunk.endsWith("。") || chunk.endsWith("！") || chunk.endsWith("？") ||
-                    chunk.endsWith("!") || chunk.endsWith("?") -> "<break time='260ms'/>"
-                chunk.endsWith("，") || chunk.endsWith("、") || chunk.endsWith(",") ->
-                    "<break time='140ms'/>"
-                else -> "<break time='180ms'/>"
-            }
-            escape(chunk) + pause
-        }.joinToString("")
-        val ssml = "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='zh-CN'>" +
+        val body = text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }
+            .joinToString("") { escape(it) }
+        val ssml = "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='en-US'>" +
             "<voice name='$voice'><prosody pitch='$pitch' rate='$rate' volume='+0%'>$body</prosody></voice></speak>"
         return "X-RequestId:$requestId\r\n" +
             "Content-Type:application/ssml+xml\r\n" +
@@ -550,6 +540,10 @@ internal class EdgeTtsSession(private val text: String,
             // 5-minute window; attempt() stored the server-derived skew.
             if (!e.playedAudio && e.message == HTTP_403 && clockSkewSeconds != 0L && !stopped.get()) {
                 attempt(onFirstAudio)
+            } else if (e.message == HTTP_403) {
+                throw EdgeTtsException(
+                    "Edge 语音连接被拒绝（403），可能是手机时间不准或网络被拦",
+                    e.playedAudio, e)
             } else {
                 throw e
             }
@@ -572,7 +566,7 @@ internal class EdgeTtsSession(private val text: String,
             )
             .header("User-Agent", EdgeTtsProtocol.USER_AGENT)
             .header("Accept-Encoding", "gzip, deflate, br, zstd")
-            .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+            .header("Accept-Language", "en-US,en;q=0.9")
             .header("Pragma", "no-cache")
             .header("Cache-Control", "no-cache")
             .header("Origin", "chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold")
@@ -616,8 +610,12 @@ internal class EdgeTtsSession(private val text: String,
                         }
                     }
                     failure.compareAndSet(null, IOException(HTTP_403, t))
+                } else if (response != null) {
+                    failure.compareAndSet(null, IOException(
+                        "Edge 语音连接失败（HTTP ${response.code}）", t))
                 } else {
-                    failure.compareAndSet(null, t)
+                    failure.compareAndSet(null, IOException(
+                        "Edge 语音连不上：${t.message ?: t.javaClass.simpleName}", t))
                 }
                 done.complete(Unit)
             }
@@ -633,9 +631,8 @@ internal class EdgeTtsSession(private val text: String,
         socket.set(webSocket)
         if (stopped.get()) webSocket.cancel()
         try {
-            // Short replies: if no audio lands quickly, fall back to the system
-            // voice instead of leaving the call silent; the whole turn is also
-            // capped so a hung socket cannot stall the call.
+            // Cap the wait so a hung socket cannot stall the call; the
+            // failure reason is reported, never masked by another voice.
             val startedAt = System.currentTimeMillis()
             while (!done.isCompleted) {
                 currentCoroutineContext().ensureActive()
@@ -686,8 +683,8 @@ internal class EdgeTtsSession(private val text: String,
 
     private companion object {
         const val HTTP_403 = "HTTP_403"
-        const val FIRST_AUDIO_TIMEOUT_MS = 4_000L
-        const val TURN_TIMEOUT_MS = 20_000L
+        const val FIRST_AUDIO_TIMEOUT_MS = 10_000L
+        const val TURN_TIMEOUT_MS = 45_000L
         const val PLAYBACK_DRAIN_TIMEOUT_MS = 35_000L
         val CLIENT: OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(5, TimeUnit.SECONDS)

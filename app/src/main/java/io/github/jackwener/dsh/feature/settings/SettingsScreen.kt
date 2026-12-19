@@ -331,7 +331,13 @@ private fun GeneralSection(vm: SettingsViewModel) {
             trailing = {
                 DIcon(R.drawable.dsw_chevron_right_outline, size = 14.dp, tint = Dsh.colors.labelTertiary)
             })
-        SettingsRow("朗读", "Edge 晓晓 · 自然")
+        SettingsRow("朗读声音",
+            call.mouthError ?: "系统语音或 Edge 晓晓（自然语速），二选一",
+            stacked = true) {
+            Segmented(listOf("系统语音", "Edge 晓晓"),
+                if (call.mouth == "edge") 1 else 0,
+                { call.chooseMouth(if (it == 1) "edge" else "system") })
+        }
     }
 }
 
