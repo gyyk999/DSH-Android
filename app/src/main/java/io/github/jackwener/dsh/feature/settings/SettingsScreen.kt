@@ -296,8 +296,6 @@ private fun GeneralSection(vm: SettingsViewModel) {
                 context.getSharedPreferences("voice_call", android.content.Context.MODE_PRIVATE)
                     .getString("doubao_api_key", "") ?: ""
             }
-            val maskedKey = if (savedKey.length > 4)
-                "••••" + savedKey.takeLast(4) else if (savedKey.isNotEmpty()) "••••" else ""
             var keyText by remember { mutableStateOf("") }
             var dialogTesting by remember { mutableStateOf(false) }
             var dialogTestOk by remember { mutableStateOf<Boolean?>(null) }
@@ -307,12 +305,9 @@ private fun GeneralSection(vm: SettingsViewModel) {
                 title = { Text("豆包 API Key") },
                 text = {
                     androidx.compose.foundation.layout.Column {
-                        Text("火山引擎语音技术控制台开通豆包流式语音识别 2.0 后复制 API Key 粘贴。只存在本机。")
-                        if (savedKey.isNotEmpty())
-                            Text("已保存：$maskedKey（不改就不用重新粘贴）")
                         OutlinedTextField(keyText, { keyText = it }, singleLine = true,
                             placeholder = {
-                                Text(if (savedKey.isNotEmpty()) "已保存 $maskedKey" else "粘贴 API Key")
+                                Text(if (savedKey.isNotEmpty()) "••••••••••••" else "粘贴 API Key")
                             })
                         Row(verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -361,23 +356,6 @@ private fun GeneralSection(vm: SettingsViewModel) {
                     TextButton(onClick = { showDoubaoKey = false }) { Text("取消") }
                 })
         }
-        var doubaoTest by remember { mutableStateOf<String?>(null) }
-        var doubaoTesting by remember { mutableStateOf(false) }
-        SettingsRow("测试豆包连接",
-            doubaoTest ?: if (hasDoubaoKey) "点一下验证 API Key 能不能用" else "先填写 API Key",
-            onClick = if (hasDoubaoKey && !doubaoTesting) ({
-                doubaoTesting = true; doubaoTest = "正在连接豆包…"
-                val key = context.getSharedPreferences("voice_call", android.content.Context.MODE_PRIVATE)
-                    .getString("doubao_api_key", "") ?: ""
-                io.github.jackwener.dsh.feature.voice.DoubaoVoice.testConnection(context, key) { ok, msg ->
-                    android.os.Handler(android.os.Looper.getMainLooper()).post {
-                        doubaoTesting = false; doubaoTest = msg
-                    }
-                }
-            }) else null,
-            trailing = {
-                DIcon(R.drawable.dsw_chevron_right_outline, size = 14.dp, tint = Dsh.colors.labelTertiary)
-            })
         SettingsRow("朗读声音",
             call.mouthError ?: "系统语音或 Edge 晓晓（自然语速），二选一",
             stacked = true) {

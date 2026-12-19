@@ -44,8 +44,15 @@ object VoiceCallText {
 
     /** Strip markdown/code/URLs so TTS reads prose, not symbols. Paragraph and
      * list boundaries become sentence boundaries instead of one run-on line. */
+    /** Emoji / emoticons are for the screen; TTS must never read them out. */
+    fun stripEmoji(text: String): String = text
+        .replace(Regex("[\\uD83C-\\uDBFF][\\uDC00-\\uDFFF]"), "")
+        .replace(Regex("[\\u2600-\\u27BF\\u2B00-\\u2BFF\\uFE0F\\u200D\\u20E3]"), "")
+        .replace(Regex("(?<![A-Za-z0-9])(?:[:;=8xX][-~^']?[)\\](\\[dDpP/\\\\|]|<3|\\^[_\\-.]\\^|\\(\\^[^)]*\\^\\)|T_T|QAQ|orz)(?![A-Za-z0-9])"), " ")
+        .replace(Regex("\\s+"), " ")
+
     fun cleanForSpeech(md: String): String {
-        var s = md
+        var s = stripEmoji(md)
         s = s.replace(Regex("```[\\s\\S]*?```"), "。代码在屏幕上。")
         s = s.replace(Regex("!\\[[^]]*]\\([^)]*\\)"), " ")
         s = s.replace(Regex("\\[([^]]*)]\\([^)]*\\)"), "$1")
@@ -633,7 +640,7 @@ object VoiceCallText {
 
     /** Text shaped for a TTS engine: symbols become words or pauses. */
     fun normalizeForSpeech(text: String): String {
-        var s = numbersForSpeech(text)
+        var s = numbersForSpeech(stripEmoji(text))
         // Professional names read as a person would: Tencent Hunyuan is
         // 腾讯混元, while DSH / AI stay as letters (below).
         s = s.replace(Regex("Tencent\\s+Hunyuan", RegexOption.IGNORE_CASE), "腾讯混元")
@@ -743,21 +750,15 @@ object VoiceCallText {
     }
 
     /** One breath: long enough to sound like speech, short enough to stream. */
-    const val CHUNK_MAX = 30
+    const val CHUNK_MAX = 90
 
     /** Flat rate/pitch: changing them per queued chunk made the voice
      * hoarse/static-y. Naturalness comes from graded pauses only. */
     fun prosodyFor(chunk: String): SpeechProsody {
         val trimmed = chunk.trim()
-        val pause = when {
-            trimmed.endsWith("？") || trimmed.endsWith("?") -> 360L
-            trimmed.endsWith("！") || trimmed.endsWith("!") -> 300L
-            trimmed.endsWith("。") -> 300L
-            trimmed.endsWith("；") || trimmed.endsWith(";") -> 220L
-            trimmed.endsWith("，") || trimmed.endsWith(",") -> 190L
-            trimmed.endsWith("、") -> 100L
-            else -> 180L
-        }
+        // Punctuation already carries the pause; adding silent gaps
+        // between whole sentences sounded robotic on device.
+        val pause = 0L
         return SpeechProsody(0.98f, 1.0f, pause)
     }
 

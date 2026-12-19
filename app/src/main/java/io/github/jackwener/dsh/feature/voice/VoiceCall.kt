@@ -240,7 +240,7 @@ private class Speaker(
             return
         }
         val gen = generation
-        val session = EdgeTtsSession(chunks.joinToString("\n"))
+        val session = EdgeTtsSession(chunks.joinToString(""))
         edgeSession = session
         edgeJob = scope.launch {
             try {

@@ -173,7 +173,8 @@ class VoiceCallTextTest {
         // Flat rate/pitch (per-chunk jumps sounded hoarse); pauses graded.
         assertEquals(question.pitch, statement.pitch)
         assertEquals(question.rate, statement.rate)
-        assertTrue(question.pauseAfterMs > comma.pauseAfterMs)
+        assertEquals(0L, question.pauseAfterMs)
+        assertEquals(0L, comma.pauseAfterMs)
         assertTrue(statement.rate < 1.0f)
     }
 
@@ -197,6 +198,11 @@ class VoiceCallTextTest {
         assertTrue(VoiceCallText.spokenReply("已经打开了，正在播放。").contains("，"))
     }
 
+    @Test fun emojiNeverSpoken() {
+        assertEquals("弄好了。", VoiceCallText.spokenReply("弄好了 😊🎉"))
+        assertFalse(VoiceCallText.normalizeForSpeech("好呀 (^_^) ❤️").contains("^"))
+    }
+
     @Test fun sentencesKeepDecimalsAndClosers() {
         assertEquals(
             listOf("电量还剩3.5格。", "他说“好了。”", "下一句"),
@@ -217,7 +223,7 @@ class VoiceCallTextTest {
             chunks.joinToString(""))
         // Clause punctuation is the first choice of cut.
         val clause = VoiceCallText.speechChunks("已经打开网易云了，正在播放第一首歌，声音也调好了。你还要听别的吗？")
-        assertTrue(clause.first().endsWith("，"))
+        assertTrue(clause.first().endsWith("。"))
         assertTrue(clause.last().endsWith("？"))
     }
 
