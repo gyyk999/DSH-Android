@@ -16,6 +16,8 @@ import android.speech.tts.UtteranceProgressListener
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,21 +33,23 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.TextButton
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -504,7 +508,6 @@ class VoiceCallController private constructor(private val appContext: Context) {
         if (active) { stopListening(); partial = ""; startListening() }
     }
 
-: Edge voices cycle, then system, persisted. */
     private fun stopListening() {
         listenGen++
         systemSession?.stop(); systemSession = null
@@ -1161,6 +1164,13 @@ fun VoiceCallOverlay(call: VoiceCallController, live: SessionLive) {
     val c = Dsh.colors
     val context = LocalContext.current
     val banner = call.minimized || live.hasPendingRequest
+    // Full-screen call page is exclusive: drop the composer keyboard and
+    // focus so no keyboard/menu layer can sit over or through it.
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    LaunchedEffect(call.active, banner) {
+        if (call.active && !banner) { keyboard?.hide(); focusManager.clearFocus() }
+    }
     if (banner) {
         Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp, vertical = 4.dp)
             .clip(Radius.md).background(c.bgLayer2).pressable({ call.minimized = false }, Radius.md)
@@ -1175,7 +1185,13 @@ fun VoiceCallOverlay(call: VoiceCallController, live: SessionLive) {
         return
     }
     val level by animateFloatAsState(call.level.coerceIn(0f, 0.6f), tween(90), label = "call")
-    Column(Modifier.fillMaxSize().background(c.bgBase).statusBarsPadding().navigationBarsPadding()
+    // Own window above the chat page (and its popup menus): the call page
+    // cannot be clicked through to the composer, keyboard or menus.
+    Dialog(onDismissRequest = { call.minimized = true },
+        properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Column(Modifier.fillMaxSize().background(c.bgBase)
+        .clickable(remember { MutableInteractionSource() }, indication = null) {}
+        .statusBarsPadding().navigationBarsPadding()
         .padding(horizontal = 24.dp, vertical = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -1233,3 +1249,4 @@ fun VoiceCallOverlay(call: VoiceCallController, live: SessionLive) {
         Text("挂断", style = DshType.xs13m, color = c.labelSecondary)
     }
 }
+    }
