@@ -218,7 +218,7 @@ object VoiceCallText {
         }
         fun title(item: String): String {
             var t = item.substringBefore(" —").substringBefore("—").substringBefore(" - ")
-            t = t.replace(Regex("[（(](?:[a-zA-Z0-9_.\-/]{4,})[）)]"), "").trim().trimEnd('，', '、', '：', ':')
+            t = t.replace(Regex("[（(](?:[a-zA-Z0-9_./-]{4,})[）)]"), "").trim().trimEnd('，', '、', '：', ':')
             return if (t.length > 60) t.take(60).trimEnd('，', '、') else t
         }
         val ranking = listOf("热榜", "热搜", "榜单", "排行榜", "排名", "热度").any { md.contains(it) }
@@ -315,7 +315,7 @@ object VoiceCallText {
         // commas, which silently ate every breath pause in the reply.
         clean = clean.replace(Regex("[\\uD83C-\\uDBFF][\\uDC00-\\uDFFF]|[\\u2600-\\u27BF\\uFE0F]"), "")
             .replace("→", "到").replace("~", "到")
-            .replace(Regex("[（(](?:[a-zA-Z0-9_.\-/]{4,})[）)]"), "")
+            .replace(Regex("[（(](?:[a-zA-Z0-9_./-]{4,})[）)]"), "")
             .replace(Regex("\\s+"), " ").trim()
         val parts = sentences(clean)
             .filterNot { part -> META_LEADS.any { part.startsWith(it) } }
@@ -989,7 +989,7 @@ object VoiceCallText {
             else -> {
                 val open = QUICK_APPS.keys.firstOrNull { n == "打开$it" || n == "开启$it" || n == "进$it" || n == "去$it" || n == "开$it" }
                 val close = QUICK_APPS.keys.firstOrNull {
-                    n == "关闭$it" || n == "关掉$it" || n == "退出$it" || n == "关$it" || n == "把$it关掉" || n == "把$it关闭"
+                    n == "关闭$it" || n == "关掉$it" || n == "退出$it" || n == "关$it" || n == "把${it}关掉" || n == "把${it}关闭"
                 }
                 when {
                     open != null -> QuickCommand(Quick.OPEN_APP, open, "已打开$open")
