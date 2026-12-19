@@ -349,7 +349,7 @@ class SessionStore @Inject constructor(
         val id = UUID.randomUUID().toString()
         mutate(sessionId) { it.withSteer(SteerMessage(id, text, images.size)) }
         // The user spoke: the capability guards start again, as for a prompt (steering stays the same task).
-        capabilities.onUserPrompt(sessionId, text)
+        capabilities.onUserPrompt(sessionId, VoicePrompt.strip(text))
         try {
             val result = engine.sdk().request("session/prompt", buildJsonObject {
                 put("sessionId", sessionId)
@@ -386,14 +386,14 @@ class SessionStore @Inject constructor(
         val appPrompt = text.startsWith(APP_PROMPT_PREFIX)
         // Steering a running turn (also a queued message sent now) stays part of the same task.
         if (!appPrompt && (!live.running || live.waitingForNetwork)) autoContinued.remove(sessionId)
-        if (!appPrompt) capabilities.onUserPrompt(sessionId, text)
+        if (!appPrompt) capabilities.onUserPrompt(sessionId, VoicePrompt.strip(text))
         // A prompt the app sent for the user is not re-sent verbatim by 重试 (that asks to continue).
         val retryText = text.takeUnless { appPrompt }
         if (existing?.parentId == null) ownedRoots += sessionId
         // A conversation the user starts keeps its own model from now on (#53): the one picked in the
         // composer, else a copy of the default. Automation runs keep following the default.
         val ownModel = live.model ?: settings.current().takeIf { existing == null && ruleId == null && ruleIdOfSession(sessionId) == null }?.let(SessionModels::default)
-        if (existing == null) dao.upsert(SessionEntity(sessionId, text.lineSequence().first().take(40), now, now, ruleId, running = true, preset = live.preset.id, modeId = live.modeId,
+        if (existing == null) dao.upsert(SessionEntity(sessionId, VoicePrompt.strip(text).lineSequence().first().take(40), now, now, ruleId, running = true, preset = live.preset.id, modeId = live.modeId,
             modelProvider = ownModel?.provider, modelId = ownModel?.model, modelEffort = ownModel?.effort))
         else dao.setRunning(sessionId, true)
         // Steering a running session keeps it an engine run (no startingEngine): see hasEngineRuns.
@@ -450,7 +450,7 @@ class SessionStore @Inject constructor(
             val rule = ruleId ?: ruleIdOfSession(sessionId)
             fail(sessionId, "engine", context.getString(R.string.err_bg_start), null, retryText)
             val label = rule?.let { rules.get(it) }?.let { runCatching { RpcJson.decodeFromString(RuleSpec.serializer(), it.specJson).name }.getOrNull() }
-                ?: dao.get(sessionId)?.title ?: text.take(40)
+                ?: dao.get(sessionId)?.title ?: VoicePrompt.strip(text).take(40)
             DeferredRuns.post(context, sessionId, text, rule, label)
         } catch (e: EngineStartException) {
             fail(sessionId, "engine", e.message ?: "", e.log, retryText)
@@ -590,7 +590,7 @@ class SessionStore @Inject constructor(
 
     // ---- session management ----------------------------------------------------------------------
 
-    suspend fun rename(sessionId: String, title: String) { dao.setTitle(sessionId, title); mutate(sessionId) { it.copy(title = title) } }
+    suspend fun rename(sessionId: String, title: String) { val clean = VoicePrompt.strip(title); dao.setTitle(sessionId, clean); mutate(sessionId) { it.copy(title = clean) } }
     suspend fun setPinned(sessionId: String, pinned: Boolean) = dao.setPinned(sessionId, pinned)
     suspend fun setArchived(sessionId: String, archived: Boolean) = dao.setArchived(sessionId, archived)
     /** 免打扰: no notification when its turns finish (cards that wait for the user still notify, see SessionNotices). */
@@ -825,7 +825,7 @@ class SessionStore @Inject constructor(
         val outcome = awaitCard(sessionId, PendingApproval(key, sessionId, tool, callId, p.s("reason"), args, risk, risk != Risk.dangerous), key, approvals, deferred) {
             // Screen-control approval: pop straight back to the conversation.
             // Non-screen approval: island/notification only, never yank back.
-            if (isScreenControl(sessionId, tool)) {
+            if (isScreenControl(sessionId, tool, args)) {
                 if (!isViewed(sessionId) || !AppVisibility.isForeground) bringToConversation(sessionId)
             } else if (!AppVisibility.isForeground) {
                 announceWaiting(sessionId, context.getString(R.string.notif_approval_title), context.getString(R.string.notif_approval_text, tool))
@@ -892,7 +892,11 @@ class SessionStore @Inject constructor(
         val deferred = CompletableDeferred<JsonElement>()
         questions[key] = deferred
         return awaitCard(owner, PendingQuestion(key, owner, qs), key, questions, deferred) {
-            if (!AppVisibility.isForeground) announceWaiting(owner, context.getString(R.string.notif_question_title), qs.firstOrNull()?.text)
+            if (isScreenControl(owner, null)) {
+                if (!isViewed(owner) || !AppVisibility.isForeground) bringToConversation(owner)
+            } else if (!AppVisibility.isForeground) {
+                announceWaiting(owner, context.getString(R.string.notif_question_title), qs.firstOrNull()?.text)
+            }
         }
     }
 
@@ -951,6 +955,7 @@ class SessionStore @Inject constructor(
         try {
             var deferred = CompletableDeferred<TakeoverAnswer>().also { takeovers[key] = it }
             mutate(owner) { it.withPending(card) }
+            if (!isViewed(owner) || !AppVisibility.isForeground) bringToConversation(owner)
             announceWaiting(owner, context.getString(R.string.takeover_title), reason, Notifications.ID_SESSION_TAKEOVER)
             val first = deferred.await()
             if (first != TakeoverAnswer.Start) return first
@@ -1007,51 +1012,96 @@ class SessionStore @Inject constructor(
         }.onFailure { android.util.Log.w(TAG, "return to conversation failed", it) }
     }
 
-    /** Whether this turn has touched the screen, or [tool] itself does. */
-    private suspend fun isScreenControl(sessionId: String, tool: String?): Boolean {
-        if (tool in ReturnToConversation.SCREEN_CONTROL_TOOLS) return true
+    /**
+     * Whether this turn has touched the user's own screen, or [tool] itself
+     * does ([args]: its JSON arguments, so an agent-screen approval stays on
+     * the island). Subagent sessions' tool calls count toward the root turn.
+     */
+    private suspend fun isScreenControl(sessionId: String, tool: String?, args: String? = null): Boolean {
+        if (tool != null && tool in ReturnToConversation.SCREEN_CONTROL_TOOLS) {
+            val screen = screenArgOf(args)
+            // The pending tool itself: explicit main, share sheet and
+            // hand-to-user are on the user's screen; app_* without a screen
+            // argument defaults to the agent screen, screen_* without one
+            // acts on the agent screen when the conversation has one.
+            if (screen == "main" || tool == "share_to_app" || tool == "hand_to_user") return true
+            if (screen == null && tool.startsWith("screen_") && !capabilities.hasAgentScreen(sessionId)) return true
+        }
+        return turnToolUses(sessionId).any { ReturnToConversation.isMainScreen(it) }
+    }
+
+    private fun screenArgOf(arguments: String?): String? =
+        arguments?.let { runCatching { parseArgs(it)?.s("screen") }.getOrNull() }
+
+    /** All descendant session ids of [sessionId] (subagents, recursively). */
+    private suspend fun descendantIds(sessionId: String): List<String> {
+        val out = mutableListOf<String>()
+        var frontier = listOf(sessionId)
+        repeat(8) {
+            val next = frontier.flatMap { dao.children(it).map { c -> c.id } }.filter { it !in out }
+            if (next.isEmpty()) return out
+            out += next; frontier = next
+        }
+        return out
+    }
+
+    /**
+     * Tool calls of [sessionId]'s latest turn, including subagents' calls made
+     * during it, each with its `screen` argument and result/error state.
+     */
+    private suspend fun turnToolUses(sessionId: String): List<ReturnToConversation.ToolUse> {
         val events = flowOf(sessionId).value.events
-        val start = events.indexOfLast { it.type == "turn/start" }
-        return events.drop(start + 1).any {
-            it.type == "tool/call" && it.data.s("name") in ReturnToConversation.SCREEN_CONTROL_TOOLS
+        val startIdx = events.indexOfLast { it.type == "turn/start" }
+        val since = events.getOrNull(startIdx)?.time ?: 0L
+        val own = events.drop(startIdx + 1)
+        val childEvents = descendantIds(sessionId).flatMap { flowOf(it).value.events }
+            .filter { it.time >= since }
+        val all = own + childEvents
+        val results = all.filter { it.type == "tool/result" }.associate { e ->
+            val msg = e.data.o("message")
+            (msg?.s("toolCallId") ?: "") to
+                ((msg?.b("isError") == true || e.data.o("error") != null) to textOf(msg?.get("content")))
+        }
+        return all.filter { it.type == "tool/call" }.sortedBy { it.time }.mapNotNull { e ->
+            val name = e.data.s("name") ?: return@mapNotNull null
+            val (isError, result) = results[e.data.s("callId")] ?: (false to null)
+            ReturnToConversation.ToolUse(name, screenArgOf(e.data.s("arguments")), isError, result)
         }
     }
 
     private suspend fun onTurnFinished(sessionId: String) {
         if (waitForNetwork(sessionId)) return
         val live = flowOf(sessionId).value
-        if (live.queue.isNotEmpty()) {
-            val next = live.queue.first()
-            mutate(sessionId) { it.copy(queue = it.queue.drop(1)) }
-            scope.launch { prompt(sessionId, next.text) }
-            return
-        }
+        // A queued message does not skip this turn's return check: judge the
+        // finished turn first, then start the queued one.
+        val queued = live.queue.firstOrNull()
+        if (queued != null) mutate(sessionId) { it.copy(queue = it.queue.drop(1)) }
         if (states.values.none { it.value.running }) engine.scheduleIdleShutdown()
         // Only the user's own conversations (#43): a plugin's background session has no row, a subagent has a parent.
-        val row = dao.get(sessionId) ?: return
-        if (!SessionVisibility.userFacing(sessionId, row)) return
-        if (!isViewed(sessionId) || !AppVisibility.isForeground) dao.setUnread(sessionId, true)
-        // Only screen-control turns may pull the user back (ReturnToConversation):
-        // opening an app for the user, or navigation/ride/payment in progress,
-        // stays put; screen work with a report, failures and confirmations
-        // return. Non-screen work (code, PPT, ...) never yanks the user back.
-        val lastTurnStart = live.events.indexOfLast { it.type == "turn/start" }
-        val toolNames = live.events.drop(lastTurnStart + 1)
-            .filter { it.type == "tool/call" }.mapNotNull { it.data.s("name") }
-        val lastTurn = Projector.conversation(live.events, running = false).turns.lastOrNull()
-        val shouldReturn = lastTurn != null && ReturnToConversation.shouldReturn(
-            userText = lastTurn.user?.text.orEmpty(),
-            replyText = lastTurn.reply?.text.orEmpty(),
-            toolNames = toolNames,
-            failed = lastTurn.status == TurnStatus.Failed || lastTurn.status == TurnStatus.MaxTokens,
-        )
-        if (shouldReturn && (!isViewed(sessionId) || !AppVisibility.isForeground)) {
-            bringToConversation(sessionId)
+        val row = dao.get(sessionId)
+        if (row != null && SessionVisibility.userFacing(sessionId, row)) {
+            if (!isViewed(sessionId) || !AppVisibility.isForeground) dao.setUnread(sessionId, true)
+            // Only main-screen-control turns may pull the user back
+            // (ReturnToConversation): opening an app for the user, or
+            // navigation/ride/payment in progress, stays put; screen work
+            // with a report, failures and explicit asks return. Background
+            // work (code, PPT, agent screen) never yanks the user back.
+            val lastTurn = Projector.conversation(live.events, running = false).turns.lastOrNull()
+            val shouldReturn = lastTurn != null && ReturnToConversation.shouldReturn(
+                userText = lastTurn.user?.text.orEmpty(),
+                replyText = lastTurn.reply?.text.orEmpty(),
+                tools = turnToolUses(sessionId),
+                failed = lastTurn.status == TurnStatus.Failed || lastTurn.status == TurnStatus.MaxTokens ||
+                    lastTurn.endReason == EndReason.Budget || lastTurn.endReason == EndReason.NeedsUser,
+            )
+            if (shouldReturn && (!isViewed(sessionId) || !AppVisibility.isForeground)) {
+                bringToConversation(sessionId)
+            }
+            if (!AppVisibility.isForeground) {
+                SessionNotices.turnFinished(context, sessionId, row, live.title, lastTurn)
+            }
         }
-        if (!AppVisibility.isForeground) {
-            val last = Projector.conversation(live.events, running = false).turns.lastOrNull()
-            SessionNotices.turnFinished(context, sessionId, row, live.title, last)
-        }
+        if (queued != null) scope.launch { prompt(sessionId, queued.text) }
     }
 
     /**

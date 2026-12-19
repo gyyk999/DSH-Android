@@ -56,6 +56,7 @@ import io.github.jackwener.dsh.core.designsystem.pressable
 import io.github.jackwener.dsh.core.platform.CallIslandGate
 import io.github.jackwener.dsh.core.platform.Notifications
 import io.github.jackwener.dsh.core.session.SessionLive
+import io.github.jackwener.dsh.core.session.VoicePrompt
 import io.github.jackwener.dsh.core.session.o
 import io.github.jackwener.dsh.core.session.textOf
 import io.github.jackwener.dsh.feature.conversation.ConversationController
@@ -262,6 +263,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
     private var jobs = mutableListOf<Job>()
     private var baselineSeq = Long.MAX_VALUE
     private var announcedApproval: String? = null
+    private val instructedSessions = mutableSetOf<String>()
     /** Reply parts not read aloud yet; "继续" resumes them. */
     private var spokenRemaining: List<String> = emptyList()
     private var lastUtteranceAt = 0L
@@ -292,6 +294,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
         sessionId = vm.id
         active = true; minimized = false; note = null; partial = ""; lastHeard = ""; lastReply = ""
         announcedApproval = null
+        instructedSessions.clear()
         callStartedAt = System.currentTimeMillis(); lastLoudAt = 0L
         baselineSeq = vm.live.value.events.maxOfOrNull { it.seq } ?: 0L
         speaker = Speaker(appContext, scope)
@@ -486,10 +489,11 @@ class VoiceCallController private constructor(private val appContext: Context) {
         lastHeard = text
         note = null
         spokenRemaining = emptyList()
-        // Oral generation: the model writes for the ear in voice turns --
-        // result first, short spoken sentences, structure before detail --
-        // instead of a written essay the TTS then has to chop up.
-        vm.sendTo(sessionId ?: vm.id, text + VOICE_STYLE_SUFFIX, now = live.running)
+        // Dual-channel instruction: full text once per call/session, then
+        // only the marker (VoicePrompt) -- not the whole prompt per sentence.
+        val target = sessionId ?: vm.id
+        val suffix = if (instructedSessions.add(target)) VoicePrompt.FULL else VoicePrompt.SHORT
+        vm.sendTo(target, text + suffix, now = live.running)
     }
 
     private fun requestFocus() {
@@ -519,15 +523,6 @@ class VoiceCallController private constructor(private val appContext: Context) {
     }
 
     companion object {
-        private const val VOICE_STYLE_SUFFIX =
-            "\n（语音通话中，双通道回复：第一段是口头版，只写要念出来的话；空一行后第二段起是屏幕完整版，" +
-            "细节、列表、来源链接都放那里。口头版不是标题、不能只报个名字就结束，要用三到五句把事情简要概括清楚：" +
-            "查人说清是谁、做什么、为什么出名或关键数据；查事说清结论、原因和影响；先说结果，再补关键信息。" +
-            "语气正式收紧、但念出来顺口，不要书面套话，也不要太随意。例如查峰哥，口头版应念：“峰哥通常指自媒体博主" +
-            "峰哥亡命天涯，本名周丽峰。他以纪实旅行和拍摄底层人物纪录片为主要内容，因拍摄深圳三和大神系列走红，" +
-            "目前在多个平台拥有超过一百八十万粉丝。”列表按内容概括，不能只念第一条：热榜热搜类念前三条标题，" +
-            "选项和短清单念全，步骤类报总数和首尾，其他列表概括要点。只有简单操作才一句，如“续上了。”" +
-            "数字写口语读法，如七点零级、二零二六年十二月十九日、一百八十万。）"
         /** Island refresh cadence: wave frames while speaking, near-free signature checks otherwise. */
         private const val ISLAND_TICK_MS = 280L
         @Volatile private var instance: VoiceCallController? = null

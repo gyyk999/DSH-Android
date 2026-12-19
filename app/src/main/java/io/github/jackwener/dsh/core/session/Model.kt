@@ -146,7 +146,7 @@ data class SessionLive(
      */
     fun idle(): SessionLive = copy(
         running = false, startingEngine = false, runStartedAt = null, waitingForUnlock = false, waitingForNetwork = false, queue = emptyList(), steers = emptyList(),
-        restoredDraft = (listOfNotNull(restoredDraft) + steers.map { it.text } + queue.map { it.text }).joinToString("\n\n").ifEmpty { null },
+        restoredDraft = (listOfNotNull(restoredDraft) + steers.map { VoicePrompt.strip(it.text) } + queue.map { VoicePrompt.strip(it.text) }).joinToString("\n\n").ifEmpty { null },
     )
 
     fun withSteer(s: SteerMessage): SessionLive = copy(steers = steers + s)

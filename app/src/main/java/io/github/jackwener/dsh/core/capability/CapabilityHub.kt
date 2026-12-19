@@ -82,6 +82,9 @@ class CapabilityHub @Inject constructor(
     private val appKnowledge: AppKnowledge,
     private val experience: AppExperience,
 ) {
+    /** Whether [sessionId] currently has a background agent screen. */
+    fun hasAgentScreen(sessionId: String): Boolean = agentScreen.current(sessionId) != null
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val allTools: Map<String, Tool> = listOf(files, apps, screen, system, notifications, comms, media, clipboard, browser, ruleTools, knowledge)
         .flatMap { it.tools }.associateBy { it.name }

@@ -294,7 +294,7 @@ object Projector {
                         } else if (prev != null && turns.lastOrNull() === prev) resumeInto = prev
                         continue
                     }
-                    val msg = UserMsg(e.seq, e.time, textOf(content), countOf(content, "image"), countOf(content, "file"))
+                    val msg = UserMsg(e.seq, e.time, VoicePrompt.strip(textOf(content)), countOf(content, "image"), countOf(content, "file"))
                     val t = open()
                     // A turn's own prompt: nothing of the model's yet (a compaction or a notice may precede it).
                     if (t != null && t.user == null && t.blocks.all { it is Block.Compaction || it is Block.Notice }) t.user = msg
@@ -377,7 +377,7 @@ object Projector {
                     val err = TurnError(d.s("kind") ?: "engine", d.s("message") ?: "", d.s("code"), d.s("retryText"))
                     val t = open() ?: TurnB("t${e.seq}", null, e.time).also { tb ->
                         turns += tb
-                        err.retryText?.let { tb.user = UserMsg(e.seq, e.time, it, 0, 0) }
+                        err.retryText?.let { tb.user = UserMsg(e.seq, e.time, VoicePrompt.strip(it), 0, 0) }
                     }
                     t.error = err
                     close(t, e.time, TurnStatus.Failed)
@@ -424,7 +424,7 @@ object Projector {
                 "step/start" -> stepStart[(d.i("turn") ?: 0) to (d.i("step") ?: 0)] = e.time
                 "user/message" -> {
                     val user = d.o("source")?.s("kind") == "user"
-                    val text = textOf(d["content"])
+                    val text = VoicePrompt.strip(textOf(d["content"]))
                     cur().records += TrajRecord("u${e.seq}", if (user) RecordKind.User else RecordKind.Context, e.seq,
                         text.ifBlank { d.o("source")?.s("kind") ?: "" }, e.time, e.time, null, RecordStatus.Ok, null, null, text, null, d,
                         step = null, source = d.o("source")?.s("kind"))
