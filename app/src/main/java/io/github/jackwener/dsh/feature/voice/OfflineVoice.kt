@@ -141,7 +141,7 @@ object OfflineVoice {
             record = rec
             check(rec.state == AudioRecord.STATE_INITIALIZED) { "AudioRecord init failed" }
             rec.startRecording(); onReady()
-            val buf = ShortArray(800) // 50 ms: partials and endpoint land sooner
+            val buf = ShortArray(480) // 30 ms: partials (and quick commands on them) land sooner
             var lastText = ""
             try {
                 while (!stopped) {
@@ -187,7 +187,7 @@ object OfflineVoice {
                 if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(rec.audioSessionId)?.apply { enabled = true } else null
             }.getOrNull()
             rec.startRecording(); onReady()
-            val buf = ShortArray(800) // 50 ms: partials and endpoint land sooner
+            val buf = ShortArray(480) // 30 ms: partials (and quick commands on them) land sooner
             val conditioner = VoiceCallText.MicConditioner()
             var stream = recognizer.createStream()
             var lastText = ""
@@ -261,7 +261,7 @@ object OfflineVoice {
                     joiner = File(d, "joiner-epoch-99-avg-1.int8.onnx").path),
                 tokens = File(d, "tokens.txt").path, numThreads = 4, provider = "cpu"),
             endpointConfig = EndpointConfig(
-                rule1 = EndpointRule(false, 1.6f, 0f), rule2 = EndpointRule(true, 0.8f, 0f), rule3 = EndpointRule(false, 0f, 20f)), // rule2: 说完约0.8s自动确认,不再等1.2s
+                rule1 = EndpointRule(false, 1.0f, 0f), rule2 = EndpointRule(true, 0.5f, 0f), rule3 = EndpointRule(false, 0f, 20f)), // rule2: 说完约0.5s自动确认;短指令在partial上已先执行,不等切句
             enableEndpoint = true, decodingMethod = "greedy_search"))
         val vad = Vad(null, VadModelConfig(
             sileroVadModelConfig = SileroVadModelConfig(model = File(d, "silero_vad.onnx").path, threshold = 0.5f),

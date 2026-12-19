@@ -61,6 +61,7 @@ import io.github.jackwener.dsh.core.session.o
 import io.github.jackwener.dsh.core.session.textOf
 import io.github.jackwener.dsh.feature.conversation.ConversationController
 import io.github.jackwener.dsh.feature.settings.PermissionCatalog
+import io.github.jackwener.dsh.service.DshAccessibilityService
 import io.github.jackwener.dsh.service.VoiceCallService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -272,6 +273,10 @@ class VoiceCallController private constructor(private val appContext: Context) {
     private var lastLoudAt = 0L
     /** Last utterance the intent gate accepted / last reply heard: the engaged window. */
     private var lastAcceptedAt = 0L
+    /** Quick command already fired from a partial; its final must not fire again. */
+    private var fastPartialText = ""
+    private var fastFinalSkipText = ""
+    private var fastFinalSkipAt = 0L
     private var lastReplyAt = 0L
     private var focusRequest: AudioFocusRequest? = null
     /** Adaptive spoken detail (barge-in shortens, 继续 lengthens), persisted. */
@@ -330,7 +335,23 @@ class VoiceCallController private constructor(private val appContext: Context) {
                     } },
                     onPartial = { t -> scope.launch {
                         if (!active) return@launch
-                        partial = t
+                        partial = VoiceCallText.correctHeard(t)
+                        // Instant screen ops fire on the partial, before the
+                        // endpoint silence and with no model turn: "往下滑"
+                        // moves the moment it is recognised. Echo of our own
+                        // TTS and a pending approval card block it; side talk
+                        // never matches a whole-utterance quick command.
+                        val quick = VoiceCallText.quickCommand(partial)
+                        if (quick != null && VoiceCallText.normalize(partial) != fastPartialText &&
+                            !(speaking && VoiceCallText.isEchoOfAny(partial, speaker?.queuedTexts.orEmpty())) &&
+                            callLive?.hasPendingRequest != true) {
+                            fastPartialText = VoiceCallText.normalize(partial)
+                            fastFinalSkipText = fastPartialText
+                            fastFinalSkipAt = System.currentTimeMillis()
+                            if (speaking) speaker?.stop()
+                            lastHeard = partial; lastAcceptedAt = System.currentTimeMillis()
+                            runQuick(quick)
+                        }
                         // 停 heard mid-sentence interrupts at once, without
                         // waiting for the endpoint silence.
                         if (VoiceCallText.isStopCommand(t) && speaking) onUtterance(t)
@@ -452,8 +473,9 @@ class VoiceCallController private constructor(private val appContext: Context) {
 
     private fun onUtterance(raw: String) {
         if (!active) return
-        val text = raw.trim()
+        val text = VoiceCallText.correctHeard(raw.trim())
         partial = ""
+        fastPartialText = ""
         if (text.isEmpty()) return
         val now = System.currentTimeMillis()
         if (text == lastUtterance && now - lastUtteranceAt < 1500) return // recogniser double-fire
@@ -500,6 +522,17 @@ class VoiceCallController private constructor(private val appContext: Context) {
             speaker?.speakText(batch.spoken)
             return
         }
+        // Already fired from the partial: the final is the same command.
+        if (VoiceCallText.normalize(text) == fastFinalSkipText &&
+            now - fastFinalSkipAt < 4_000) { fastFinalSkipText = ""; return }
+        // Instant screen ops that arrived as a final (partial missed):
+        // run locally, no model turn, stay in the current app.
+        VoiceCallText.quickCommand(text)?.let { quick ->
+            if (runQuick(quick)) {
+                lastHeard = text; lastAcceptedAt = now; spokenRemaining = emptyList()
+                return
+            }
+        }
         lastHeard = text
         note = null
         lastAcceptedAt = now
@@ -509,6 +542,81 @@ class VoiceCallController private constructor(private val appContext: Context) {
         val target = sessionId ?: vm.id
         val suffix = if (instructedSessions.add(target)) VoicePrompt.FULL else VoicePrompt.SHORT
         vm.sendTo(target, text + suffix, now = live.running)
+    }
+
+
+    /**
+     * Run a quick screen op straight through accessibility. True when it
+     * was dispatched; false falls through to the model (no accessibility,
+     * like/comment button not found outside known video apps, app missing).
+     * Benign navigation only -- send/delete/pay never take this path, and
+     * a pending approval card blocks it in the caller.
+     */
+    private fun runQuick(quick: VoiceCallText.QuickCommand): Boolean {
+        val svc = DshAccessibilityService.instance
+        val dm = appContext.resources.displayMetrics
+        val w = dm.widthPixels.toFloat(); val h = dm.heightPixels.toFloat()
+        fun tapNode(vararg words: String): Boolean {
+            if (svc == null) return false
+            val snap = runCatching { svc.snapshot() }.getOrNull() ?: return false
+            val hit = snap.elements.withIndex().firstOrNull { (_, e) ->
+                val label = listOfNotNull(e.text, e.desc).joinToString(" ")
+                words.any { it in label } && e.x > w * 0.55f
+            } ?: return false
+            scope.launch(Dispatchers.IO) { svc.tap(hit.value.x.toFloat(), hit.value.y.toFloat()) }
+            return true
+        }
+        val fg = DshAccessibilityService.foregroundPackage.value
+        val videoApp = fg in setOf("com.ss.android.ugc.aweme", "tv.danmaku.bili", "com.xingin.xhs")
+        val done = when (quick.kind) {
+            VoiceCallText.Quick.OPEN_APP -> {
+                val pkg = VoiceCallText.QUICK_APPS[quick.appName]
+                val intent = pkg?.let { appContext.packageManager.getLaunchIntentForPackage(it) }
+                if (intent == null) false else {
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    runCatching { appContext.startActivity(intent) }.isSuccess
+                }
+            }
+            VoiceCallText.Quick.VOLUME_UP, VoiceCallText.Quick.VOLUME_DOWN -> {
+                val am = appContext.getSystemService(AudioManager::class.java)
+                if (am == null) false else {
+                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC,
+                        if (quick.kind == VoiceCallText.Quick.VOLUME_UP) AudioManager.ADJUST_RAISE
+                        else AudioManager.ADJUST_LOWER, 0)
+                    true
+                }
+            }
+            else -> {
+                if (svc == null) false else when (quick.kind) {
+                    // "往下滑" = next video: finger swipes up. 220 ms, centre column.
+                    VoiceCallText.Quick.SWIPE_NEXT -> { scope.launch(Dispatchers.IO) { svc.swipe(w * 0.5f, h * 0.72f, w * 0.5f, h * 0.28f, 220) }; true }
+                    VoiceCallText.Quick.SWIPE_PREV -> { scope.launch(Dispatchers.IO) { svc.swipe(w * 0.5f, h * 0.28f, w * 0.5f, h * 0.72f, 220) }; true }
+                    VoiceCallText.Quick.SWIPE_LEFT -> { scope.launch(Dispatchers.IO) { svc.swipe(w * 0.82f, h * 0.5f, w * 0.18f, h * 0.5f, 220) }; true }
+                    VoiceCallText.Quick.SWIPE_RIGHT -> { scope.launch(Dispatchers.IO) { svc.swipe(w * 0.18f, h * 0.5f, w * 0.82f, h * 0.5f, 220) }; true }
+                    VoiceCallText.Quick.BACK, VoiceCallText.Quick.CLOSE_COMMENTS ->
+                        svc.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+                    VoiceCallText.Quick.HOME ->
+                        svc.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME)
+                    VoiceCallText.Quick.RECENTS ->
+                        svc.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_RECENTS)
+                    VoiceCallText.Quick.SCREENSHOT ->
+                        svc.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT)
+                    VoiceCallText.Quick.LIKE -> tapNode("点赞", "赞") || if (videoApp) {
+                        // Douyin/Bilibili double-tap likes; only in video apps.
+                        scope.launch(Dispatchers.IO) {
+                            svc.tap(w * 0.5f, h * 0.45f, 40); kotlinx.coroutines.delay(90); svc.tap(w * 0.5f, h * 0.45f, 40)
+                        }; true
+                    } else false
+                    VoiceCallText.Quick.COMMENTS -> tapNode("评论")
+                    VoiceCallText.Quick.PLAY_PAUSE -> if (videoApp) {
+                        scope.launch(Dispatchers.IO) { svc.tap(w * 0.5f, h * 0.45f, 40) }; true
+                    } else false
+                    else -> false
+                }
+            }
+        }
+        if (done) note = quick.label
+        return done
     }
 
     private fun requestFocus() {

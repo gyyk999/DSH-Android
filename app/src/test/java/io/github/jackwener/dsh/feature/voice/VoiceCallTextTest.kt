@@ -301,10 +301,31 @@ class VoiceCallTextTest {
         assertEquals(exec, VoiceCallText.intentGate("往下滑", busy = true, engaged = true))
         assertEquals(exec, VoiceCallText.intentGate("停", busy = true, engaged = false))
         assertEquals(exec, VoiceCallText.intentGate("等一下", busy = true, engaged = false))
-        // Medium follow-up only inside an exchange; unclear stays silent.
+        // Loosened gate: idle unclear executes (sensitivity), only clear
+        // side talk is silent; busy unclear stays silent (no disturbance).
         assertEquals(exec, VoiceCallText.intentGate("这个多少钱", busy = false, engaged = true))
-        assertEquals(ignore, VoiceCallText.intentGate("嗯就这样吧", busy = false, engaged = false))
-        assertEquals(exec, VoiceCallText.intentGate("继续", busy = false, engaged = true))
-        assertEquals(ignore, VoiceCallText.intentGate("继续", busy = false, engaged = false))
+        assertEquals(exec, VoiceCallText.intentGate("那个东西弄好了吗", busy = false, engaged = false))
+        assertEquals(exec, VoiceCallText.intentGate("继续", busy = false, engaged = false))
+        assertEquals(ignore, VoiceCallText.intentGate("那个东西弄好了吗", busy = true, engaged = false))
+        assertEquals(exec, VoiceCallText.intentGate("我跟你说打开抖音", busy = true, engaged = false))
+        assertEquals(exec, VoiceCallText.intentGate("上滑抖音", busy = false, engaged = false))
+    }
+
+    @Test fun quickCommandsAndCorrection() {
+        fun q(t: String) = VoiceCallText.quickCommand(t)?.kind
+        assertEquals(VoiceCallText.Quick.SWIPE_NEXT, q("往下滑"))
+        assertEquals(VoiceCallText.Quick.SWIPE_NEXT, q("下滑下滑"))
+        assertEquals(VoiceCallText.Quick.SWIPE_NEXT, q("往下华"))
+        assertEquals(VoiceCallText.Quick.SWIPE_PREV, q("上滑"))
+        assertEquals(VoiceCallText.Quick.COMMENTS, q("打开平论"))
+        assertEquals(VoiceCallText.Quick.LIKE, q("点个赞"))
+        assertEquals(VoiceCallText.Quick.BACK, q("返回"))
+        assertEquals(VoiceCallText.Quick.OPEN_APP, q("打开抖阴"))
+        assertEquals("抖音", VoiceCallText.quickCommand("打开抖阴")?.appName)
+        // Longer / task sentences still go to the model.
+        assertEquals(null, q("下滑到评论区看看热榜"))
+        assertEquals(null, q("查一下抖音热榜"))
+        assertEquals(null, q("你吃饭了吗"))
+        assertEquals("打开抖音续火花", VoiceCallText.correctHeard("打开抖阴续花火"))
     }
 }

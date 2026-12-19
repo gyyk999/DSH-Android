@@ -705,6 +705,9 @@ object VoiceCallText {
         "讲讲", "讲一下", "介绍一下", "解释一下", "翻译", "总结", "读一下", "念一下", "换一个",
         "换一首", "切歌", "调大", "调小", "放大", "缩小", "刷新", "重试", "再来一个", "再来一条",
         "停在", "进抖音", "进微信", "去抖音", "去微信", "开抖音", "开微信", "开一下",
+        "滑一下", "划一下", "往下翻", "往上翻", "翻一下", "刷一下", "刷抖音", "滚一下",
+        "关评论", "关掉评论", "退出", "回桌面", "回到桌面", "音量", "声音调", "截屏", "截图",
+        "上一个视频", "下一个视频", "双击", "长按", "快进", "快退", "全屏", "退出全屏",
     )
 
     /** Apps / task objects: with a verb anywhere, the sentence is about the phone. */
@@ -794,12 +797,35 @@ object VoiceCallText {
      */
     fun intentGate(text: String, busy: Boolean, engaged: Boolean): Gate {
         if (isStopCommand(text)) return Gate.EXECUTE
+        val n = normalize(text)
+        // A clear command/query signal always executes, even wrapped in
+        // chat framing ("我跟你说打开抖音"): the old scored gate killed
+        // real commands whose phrasing/mishearing missed the lists, which
+        // read as an insensitive remote. Only clear side talk is silent.
+        if (hasCommandSignal(n) || STRONG_QUERY.any { it in n }) return Gate.EXECUTE
         val score = addressScore(text, engaged)
-        return when {
-            score >= 3 -> Gate.EXECUTE
-            !busy && engaged && score >= 2 -> Gate.EXECUTE
-            else -> Gate.IGNORE
-        }
+        val clearSideTalk = SIDE_TALK.any { it in n } ||
+            NARRATIVE_STARTS.any { n.startsWith(it) } ||
+            (n.startsWith("你") && (n.endsWith("吗") || n.endsWith("呢")) && TASK_NOUNS.none { it in n })
+        if (clearSideTalk && score < 3) return Gate.IGNORE
+        // While a task runs / a reply is read, unclear speech stays silent
+        // so talking to someone else never disturbs it; a steer needs a
+        // command/query signal (above) or a medium score.
+        if (busy) return if (score >= 2) Gate.EXECUTE else Gate.IGNORE
+        // Idle: default is addressed-to-DSH. Unclear executes rather than
+        // being silently dropped -- sensitivity over silence.
+        return Gate.EXECUTE
+    }
+
+    /** Command phrasing anywhere in the utterance, not only at the head. */
+    fun hasCommandSignal(normalised: String): Boolean {
+        val n = normalised
+        if (COMMAND_STARTS.any { n.startsWith(it) }) return true
+        if (listOf("帮我", "你帮我", "麻烦你", "请你", "dsh", "助手").any { it in n }) return true
+        if (TASK_NOUNS.any { it in n } && TASK_VERBS.any { it in n }) return true
+        // Verb-object screen ops buried mid-sentence ("把评论打开", "抖音往下滑").
+        if (listOf("打开评论", "点个赞", "往下滑", "往上滑", "续火花", "查热榜", "看热榜").any { it in n }) return true
+        return false
     }
 
     /** Partial-time check: does this opening already read as addressed to DSH? */
@@ -814,6 +840,95 @@ object VoiceCallText {
         if (STRONG_QUERY.any { it in n }) return true
         if (n.startsWith("把") && listOf("停", "关", "打开").any { it in n }) return true
         return false
+    }
+
+    // ---- ASR correction + instant screen commands ----
+    //
+    // The cascade (VAD -> ASR -> model -> tool) is slow and the model
+    // round-trip dominates. Short screen ops are matched locally and run
+    // straight through accessibility, no model turn at all; common
+    // mishearings are folded first so "往下华" still swipes.
+
+    private val MISHEARD = listOf(
+        "抖阴" to "抖音", "抖印" to "抖音", "斗音" to "抖音", "抖英" to "抖音",
+        "微新" to "微信", "威信" to "微信", "围信" to "微信",
+        "往下华" to "往下滑", "往上华" to "往上滑", "下华" to "下滑", "上华" to "上滑",
+        "往下划" to "往下滑", "往上划" to "往上滑", "下划" to "下滑", "上划" to "上滑",
+        "平论" to "评论", "评轮" to "评论", "打开平论" to "打开评论",
+        "点个站" to "点个赞", "点站" to "点赞", "点个攒" to "点个赞",
+        "续花火" to "续火花", "续火花儿" to "续火花", "虚火花" to "续火花",
+        "热帮" to "热榜", "热绑" to "热榜", "热搜榜" to "热搜",
+        "反回" to "返回", "饭回" to "返回", "退回" to "返回",
+        "下一个是频" to "下一个视频", "上一个是频" to "上一个视频",
+        "小红数" to "小红书", "哔哩哔哩" to "哔哩哔哩", "比站" to "b站",
+        "高得地图" to "高德地图", "支负宝" to "支付宝", "淘包" to "淘宝",
+    )
+
+    /** Fold common ASR mishearings of command words/apps; leaves other text untouched. */
+    fun correctHeard(text: String): String {
+        var s = text
+        for ((wrong, right) in MISHEARD) s = s.replace(wrong, right)
+        return s
+    }
+
+    enum class Quick { SWIPE_NEXT, SWIPE_PREV, SWIPE_LEFT, SWIPE_RIGHT, BACK, HOME,
+        RECENTS, LIKE, COMMENTS, CLOSE_COMMENTS, PLAY_PAUSE, VOLUME_UP, VOLUME_DOWN,
+        SCREENSHOT, OPEN_APP }
+
+    data class QuickCommand(val kind: Quick, val appName: String = "", val label: String)
+
+    /** Apps the fast path can launch directly by name. */
+    val QUICK_APPS = mapOf(
+        "抖音" to "com.ss.android.ugc.aweme", "微信" to "com.tencent.mm",
+        "支付宝" to "com.eg.android.AlipayGphone", "淘宝" to "com.taobao.taobao",
+        "京东" to "com.jingdong.app.mall", "美团" to "com.sankuai.meituan",
+        "小红书" to "com.xingin.xhs", "哔哩哔哩" to "tv.danmaku.bili", "b站" to "tv.danmaku.bili",
+        "知乎" to "com.zhihu.android", "微博" to "com.sina.weibo",
+        "高德地图" to "com.autonavi.minimap", "百度地图" to "com.baidu.BaiduMap",
+        "网易云音乐" to "com.netease.cloudmusic", "qq音乐" to "com.tencent.qqmusic",
+        "相机" to "com.android.camera", "设置" to "com.android.settings",
+    )
+
+    /**
+     * Match a short screen op that needs no model: swipes, back/home, like,
+     * comments, play/pause, volume, screenshot, opening a known app.
+     * Only whole-utterance short commands match (plus polite prefixes and
+     * repeats like "下滑下滑"), so "下滑到评论区看看热榜" still goes to
+     * the model. Null = not a quick command.
+     */
+    fun quickCommand(text: String): QuickCommand? {
+        var n = normalize(correctHeard(text))
+        for (pre in listOf("帮我", "你帮我", "麻烦你", "请你", "请", "来", "给我", "把")) {
+            if (n.startsWith(pre)) { n = n.removePrefix(pre); break }
+        }
+        n = n.removeSuffix("一下").removeSuffix("吧").removeSuffix("啊").removeSuffix("呀")
+        if (n.isEmpty() || n.length > 12) return null
+        // Collapse repeats: 下滑下滑 -> 下滑 (one swipe per utterance; say it again to repeat).
+        for (w in listOf("往下滑", "往上滑", "下滑", "上滑", "下一个", "上一个")) {
+            if (n == w + w || n == w + w + w) { n = w; break }
+        }
+        return when (n) {
+            "往下滑", "下滑", "向下滑", "往下翻", "下翻", "下一个", "下一个视频", "刷下一个",
+            "翻页", "往下", "向下" -> QuickCommand(Quick.SWIPE_NEXT, label = "已下滑")
+            "往上滑", "上滑", "向上滑", "往上翻", "上翻", "上一个", "上一个视频", "往上", "向上" ->
+                QuickCommand(Quick.SWIPE_PREV, label = "已上滑")
+            "左滑", "往左滑" -> QuickCommand(Quick.SWIPE_LEFT, label = "已左滑")
+            "右滑", "往右滑" -> QuickCommand(Quick.SWIPE_RIGHT, label = "已右滑")
+            "返回", "退回去", "回去" -> QuickCommand(Quick.BACK, label = "已返回")
+            "回桌面", "回到桌面", "回主页", "桌面" -> QuickCommand(Quick.HOME, label = "已回桌面")
+            "最近任务", "多任务" -> QuickCommand(Quick.RECENTS, label = "已打开最近任务")
+            "点个赞", "点赞", "赞一个", "双击点赞" -> QuickCommand(Quick.LIKE, label = "已点赞")
+            "打开评论", "看评论", "评论区", "点开评论" -> QuickCommand(Quick.COMMENTS, label = "已打开评论")
+            "关评论", "关掉评论", "关闭评论" -> QuickCommand(Quick.CLOSE_COMMENTS, label = "已关评论")
+            "暂停", "播放", "暂停播放", "继续播放" -> QuickCommand(Quick.PLAY_PAUSE, label = "已切换播放")
+            "音量调大", "调大音量", "声音大一点", "大声点" -> QuickCommand(Quick.VOLUME_UP, label = "音量已调大")
+            "音量调小", "调小音量", "声音小一点", "小声点" -> QuickCommand(Quick.VOLUME_DOWN, label = "音量已调小")
+            "截图", "截屏" -> QuickCommand(Quick.SCREENSHOT, label = "已截图")
+            else -> {
+                val app = QUICK_APPS.keys.firstOrNull { n == "打开$it" || n == "开启$it" || n == "进$it" || n == "去$it" || n == "开$it" }
+                if (app != null) QuickCommand(Quick.OPEN_APP, app, "已打开$app") else null
+            }
+        }
     }
 
     // ---- Call island (灵动岛) ----
