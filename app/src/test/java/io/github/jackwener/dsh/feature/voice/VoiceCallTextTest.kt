@@ -424,5 +424,17 @@ class VoiceCallTextTest {
         assertEquals("已打开抖音。", VoiceCallText.spokenReply(
             "已打开抖音。抖音已在屏幕上成功启动。若遇到登录提示可处理。"))
         assertTrue(VoiceCallText.isUnclearHeard("那个啥呢"))
+        // Full-duplex: two-char control word inside own narration is echo,
+        // the same word over unrelated narration is the user.
+        assertTrue(VoiceCallText.isEcho("评论", "已打开，正在进评论区。"))
+        assertFalse(VoiceCallText.isEcho("下滑", "已打开。"))
+        // Gain: quiet capture boosted, silence never pumped.
+        assertTrue(VoiceCallText.gainForRms(0.01f) > 4f)
+        assertEquals(1f, VoiceCallText.gainForRms(0.001f))
+        // Endpoint tiers: command fast, long speech patient.
+        assertEquals(160L, VoiceCallText.endpointQuietMs("往下滑"))
+        assertTrue(VoiceCallText.endpointQuietMs("帮我查一下最近微波辐射对心脏影响的文献") >= 550L)
+        // Backchannel never barges in.
+        assertFalse(VoiceCallText.isBargeInPartial("好的", listOf("正在朗读回复")))
     }
 }

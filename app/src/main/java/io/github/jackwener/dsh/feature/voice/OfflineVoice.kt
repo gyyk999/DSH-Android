@@ -187,6 +187,8 @@ object OfflineVoice {
             val ns = runCatching {
                 if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(rec.audioSessionId)?.apply { enabled = true } else null
             }.getOrNull()
+            android.util.Log.i("VoiceAudio", "aec=" + (aec?.enabled ?: false) +
+                " ns=" + (ns?.enabled ?: false) + " rate=" + rec.sampleRate)
             rec.startRecording(); onReady()
             val buf = ShortArray(480) // 30 ms: partials (and quick commands on them) land sooner
             val conditioner = VoiceCallText.MicConditioner()
@@ -217,7 +219,8 @@ object OfflineVoice {
                     // -- do not wait out the acoustic trailing silence.
                     // Long/query speech keeps the normal endpoint.
                     val eager = lastText.isNotEmpty() && level < 0.02f &&
-                        System.currentTimeMillis() - partialChangedAt > 160 &&
+                        System.currentTimeMillis() - partialChangedAt >
+                            VoiceCallText.endpointQuietMs(lastText) &&
                         (VoiceCallText.quickSequence(lastText) != null ||
                             VoiceCallText.isStopCommand(lastText))
                     if (eager || recognizer.isEndpoint(stream)) {

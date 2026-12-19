@@ -7,6 +7,8 @@ import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.AudioDeviceInfo
+import android.os.Build
 import android.provider.Settings
 import android.util.Log
 import android.speech.tts.TextToSpeech
@@ -173,6 +175,10 @@ private class Speaker(context: Context, private val scope: CoroutineScope) {
     }
 
     private fun finishSpeech() {
+        // Echo memory runs from playback END, not enqueue: a long reply
+        // must not expire from the record while it is still being heard.
+        val endNow = System.currentTimeMillis()
+        for (i in recent.indices) recent[i] = recent[i].first to endNow
         // Natural end: hold the speaking state briefly instead of flapping
         // between chunks/announcements, and keep the echo window open
         // while the room tail is still arriving at the mic.
@@ -235,7 +241,7 @@ private class Speaker(context: Context, private val scope: CoroutineScope) {
             val id = "vc${seq++}"
             queued[id] = chunk
             val params = android.os.Bundle().apply {
-                putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 0.78f)
+                putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
             }
             if (tts.speak(chunk, TextToSpeech.QUEUE_ADD, params, id) == TextToSpeech.ERROR) {
                 queued.remove(id)
@@ -253,7 +259,10 @@ private class Speaker(context: Context, private val scope: CoroutineScope) {
 
     fun stop() {
         generation++
-        if (speaking) lastEndedAt = System.currentTimeMillis()
+        if (speaking) {
+            lastEndedAt = System.currentTimeMillis()
+            for (i in recent.indices) recent[i] = recent[i].first to lastEndedAt
+        }
         waiting = emptyList(); queued.clear()
         queuedTextsState = emptyList(); currentText = ""; speaking = false
         runCatching { tts.stop() }
@@ -326,6 +335,9 @@ class VoiceCallController private constructor(private val appContext: Context) {
     private var cancelGen = 0
     private var suppressNextReply = false
     private var lastUnheardAt = 0L
+    private var lastStopAt = 0L
+    private var savedAudioMode = AudioManager.MODE_NORMAL
+    private var savedVoiceVol = -1
     /** Consecutive unheard announcements with no accepted utterance between:
      *  capped, so a misheard echo can never re-trigger the announcement. */
     private var unheardStreak = 0
@@ -389,6 +401,9 @@ class VoiceCallController private constructor(private val appContext: Context) {
     fun start(vm: ConversationController) {
         if (active) { minimized = false; return }
         this.vm = vm
+        // Session first, then listen: a quick-command-only call must still
+        // leave a conversation in the drawer (was: no row until first send).
+        vm.ensureCallSession()
         sessionId = vm.id
         active = true; minimized = false; note = null; partial = ""; lastHeard = ""; lastReply = ""
         announcedApproval = null
@@ -485,6 +500,8 @@ class VoiceCallController private constructor(private val appContext: Context) {
         if (!active) return
         active = false; preparing = null; partial = ""; level = 0f
         session?.stop(); session = null
+        cancelGen++ // no queued quick gesture may land after hangup
+        quickJobs.forEach { it.cancel() }; quickJobs.clear()
         jobs.forEach { it.cancel() }; jobs.clear()
         speaker?.shutdown(); speaker = null
         abandonFocus()
@@ -514,8 +531,11 @@ class VoiceCallController private constructor(private val appContext: Context) {
                 // One phase, minimum dwell (stablePhase): the chip and the
                 // phase line read this, never the raw speaking/running
                 // flags that flap per chunk / per echo turn.
+                val addressedNow = partial.isNotBlank() &&
+                    VoiceCallText.isAddressedOpening(VoiceCallText.normalize(partial))
                 val candidate = VoiceCallText.phaseCandidate(
-                    preparing != null, live.hasPendingRequest, speaking, live.running)
+                    preparing != null, live.hasPendingRequest, speaking, live.running,
+                    userSpeaking = addressedNow && level >= VoiceCallText.LOUD_LEVEL)
                 if (candidate == phaseCandidate) phaseCandidateTicks++
                 else { phaseCandidate = candidate; phaseCandidateTicks = 1 }
                 val next = VoiceCallText.stablePhase(
@@ -590,7 +610,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
                 val pendingKey = live.approval?.requestKey ?: live.permission?.requestKey ?: live.takeover?.requestKey
                 if (pendingKey != null && pendingKey != announcedApproval) {
                     announcedApproval = pendingKey
-                    speaker?.announce("需要你确认，请看屏幕点一下。")
+                    speaker?.announce(if (live.question != null) "有问题要你回答，请看屏幕点一下。" else "需要你确认，请看屏幕点一下。")
                 }
                 if (pendingKey == null) announcedApproval = null
             }
@@ -615,6 +635,8 @@ class VoiceCallController private constructor(private val appContext: Context) {
         // shouted by the user are exempt (isOwnEcho).
         if (isOwnEcho(text)) return
         if (VoiceCallText.isStopCommand(text)) {
+            if (now - lastStopAt < 1_200) return // partial+final double-fire latch
+            lastStopAt = now
             unheardStreak = 0
             lastHeard = text
             cancelGen++
@@ -824,7 +846,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
             VoiceCallText.Quick.VOLUME_UP, VoiceCallText.Quick.VOLUME_DOWN -> {
                 val am = appContext.getSystemService(AudioManager::class.java)
                 if (am == null) false else {
-                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC,
+                    am.adjustStreamVolume(AudioManager.STREAM_VOICE_CALL,
                         if (quick.kind == VoiceCallText.Quick.VOLUME_UP) AudioManager.ADJUST_RAISE
                         else AudioManager.ADJUST_LOWER, 0)
                     true
@@ -885,10 +907,33 @@ class VoiceCallController private constructor(private val appContext: Context) {
         // playback is in the same communication path (was MEDIA, so the
         // mic heard the TTS almost uncancelled).
         runCatching {
-            @Suppress("DEPRECATION")
+            savedAudioMode = am.mode
+            savedVoiceVol = am.getStreamVolume(AudioManager.STREAM_VOICE_CALL)
             am.mode = AudioManager.MODE_IN_COMMUNICATION
-            @Suppress("DEPRECATION")
-            am.isSpeakerphoneOn = true
+            // Speaker via the modern communication-device API (isSpeakerphoneOn
+            // is deprecated and intermittently no-ops on Android 12+); wired/BT
+            // headset already routed wins -- never force speaker over it.
+            var routed = "legacy"
+            if (Build.VERSION.SDK_INT >= 31) {
+                val devices = am.availableCommunicationDevices
+                val headset = devices.firstOrNull {
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                    it.type == AudioDeviceInfo.TYPE_USB_HEADSET }
+                val speaker = devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                val target = headset ?: speaker
+                if (target != null && am.setCommunicationDevice(target)) routed = target.type.toString()
+            }
+            if (routed == "legacy") {
+                @Suppress("DEPRECATION") am.isSpeakerphoneOn = true
+            }
+            // TTS rides the voice-call stream whose cap is low: align to at
+            // least 70% of max (only raise), restored on hangup.
+            val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL)
+            val want = maxOf(savedVoiceVol, (maxVol * 0.7f).toInt().coerceAtLeast(1))
+            am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, want, 0)
+            Log.i("VoiceAudio", "mode=" + am.mode + " device=" + routed +
+                " vol=" + am.getStreamVolume(AudioManager.STREAM_VOICE_CALL) + "/" + maxVol)
         }
         val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
             .setAudioAttributes(AudioAttributes.Builder()
@@ -913,10 +958,12 @@ class VoiceCallController private constructor(private val appContext: Context) {
         focusRequest?.let { runCatching { am.abandonAudioFocusRequest(it) } }
         focusRequest = null
         runCatching {
-            @Suppress("DEPRECATION")
-            am.isSpeakerphoneOn = false
-            @Suppress("DEPRECATION")
-            am.mode = AudioManager.MODE_NORMAL
+            if (Build.VERSION.SDK_INT >= 31) am.clearCommunicationDevice()
+            @Suppress("DEPRECATION") am.isSpeakerphoneOn = false
+            if (savedVoiceVol >= 0) am.setStreamVolume(
+                AudioManager.STREAM_VOICE_CALL, savedVoiceVol, 0)
+            savedVoiceVol = -1
+            am.mode = savedAudioMode
         }
     }
 
@@ -941,6 +988,7 @@ fun voiceCallPhase(call: VoiceCallController, live: SessionLive): String = when 
     VoiceCallText.CallPhase.NEEDS_AUTH -> "等你确认（看屏幕）"
     VoiceCallText.CallPhase.SPEAKING -> "朗读中（说话可打断）"
     VoiceCallText.CallPhase.THINKING -> "思考/操控中（说话可插话，说停可停）"
+    VoiceCallText.CallPhase.USER_SPEAKING -> "听你说…"
     VoiceCallText.CallPhase.LISTENING -> "听着呢，直接说"
 }
 

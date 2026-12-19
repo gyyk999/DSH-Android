@@ -107,13 +107,17 @@ object VoiceCallText {
      * normalised heard text inside the spoken text (or vice versa, or a high
      * shared-character ratio) counts as echo, not barge-in.
      */
+    private val ECHO_CONTROL_WORDS = setOf(
+        "评论", "下滑", "上滑", "点赞", "收藏", "关注", "分享", "搜索", "消息", "返回", "关闭", "打开")
+
     fun isEcho(heard: String, speaking: String): Boolean {
         val h = normalize(heard); val s = normalize(speaking)
         if (h.isEmpty() || s.isEmpty()) return false
-        // One/two-char hearings are user control words （停/下滑/赞） far more
-        // often than echo fragments; a substring hit must not swallow them.
-        // Only an exact match of the whole spoken chunk counts that short.
-        if (h.length <= 2) return h == s
+        // Two-char control words inside our own narration （进评论区 -> 评论）
+        // are echo, not commands -- the filmed self-trigger. A user command
+        // whose word is not in the narration still passes; stop words are
+        // exempted by the caller.
+        if (h.length <= 2) return h == s || (h in ECHO_CONTROL_WORDS && s.contains(h))
         if (s.contains(h) || h.contains(s)) return true
         val shared = h.count { it in s }
         if (shared.toFloat() / h.length >= 0.8f) return true
@@ -148,12 +152,14 @@ object VoiceCallText {
     // 准备中 preempt instantly. A candidate must also be seen on two
     // consecutive ticks, so a one-tick flag blip never reaches the screen.
 
-    enum class CallPhase { PREPARING, NEEDS_AUTH, SPEAKING, THINKING, LISTENING }
+    enum class CallPhase { PREPARING, NEEDS_AUTH, SPEAKING, THINKING, USER_SPEAKING, LISTENING }
 
     fun phaseCandidate(preparing: Boolean, needsAuth: Boolean,
-                       speaking: Boolean, running: Boolean): CallPhase = when {
+                       speaking: Boolean, running: Boolean,
+                       userSpeaking: Boolean = false): CallPhase = when {
         needsAuth -> CallPhase.NEEDS_AUTH
         preparing -> CallPhase.PREPARING
+        userSpeaking && !speaking -> CallPhase.USER_SPEAKING
         speaking -> CallPhase.SPEAKING
         running -> CallPhase.THINKING
         else -> CallPhase.LISTENING
@@ -473,6 +479,8 @@ object VoiceCallText {
      */
     fun isBargeInPartial(partial: String, speakingTexts: List<String>): Boolean {
         val n = normalize(partial)
+        // Backchannels （嗯/对/好的/知道了） never cut the reply off.
+        if (n in setOf("嗯", "对", "对对", "好", "好的", "知道了", "行", "可以", "哦")) return false
         if (n.length < 2 || isNoiseUtterance(partial)) return false
         if (speakingTexts.any { isEcho(partial, it) }) return false
         // Side conversation over the reply must not cut it off: only speech
@@ -759,9 +767,30 @@ object VoiceCallText {
      * and barge-in pass untouched), soft limiting stops plosive clipping.
      * No AGC: it pumps room noise up between words.
      */
+    /** Software gain for a speech-frame RMS: VOICE_COMMUNICATION capture can
+     *  arrive 20-50x quieter than MIC (near-talk AGC/NS), which reads as
+     *  "听不懂" -- the recogniser is starved, not deaf. Target RMS 0.1,
+     *  clamped 1..16; silence frames never raise the gain (no noise pumping). */
+    fun gainForRms(rms: Float): Float =
+        if (rms < 0.004f) 1f else (0.10f / rms).coerceIn(1f, 16f)
+
+    /** Adaptive endpoint quiet time: complete short commands end fast,
+     *  long/query speech waits longer so mid-sentence pauses survive. */
+    fun endpointQuietMs(text: String): Long {
+        val n = normalize(text)
+        return when {
+            quickSequence(text) != null || isStopCommand(text) -> 160L
+            n.length <= 8 -> 280L
+            else -> 550L
+        }
+    }
+
     class MicConditioner {
         private var prevIn = 0f
         private var prevOut = 0f
+        /** Smoothed gain, adapted only on speech-level frames. */
+        var gain = 1f
+            private set
         fun process(samples: FloatArray): FloatArray {
             // One-pole high-pass, fc=80 Hz at 16 kHz: alpha ~= 0.97.
             val out = FloatArray(samples.size)
@@ -773,9 +802,16 @@ object VoiceCallText {
                 out[i] = y; energy += y * y
             }
             val rms = kotlin.math.sqrt(energy / maxOf(1, samples.size)).toFloat()
+            // Adapt toward the frame's needed gain slowly (attack fast when
+            // speech is far too quiet, release slow) so level is stable
+            // within a sentence instead of pumping between words.
+            if (rms >= 0.004f) {
+                val want = gainForRms(rms)
+                gain += (want - gain) * if (want > gain) 0.35f else 0.05f
+            }
             val gate = if (rms < 0.003f) 0.5f else 1f
             for (i in out.indices) {
-                var v = out[i] * gate
+                var v = out[i] * gate * gain
                 if (v > 0.9f) v = 0.9f + (v - 0.9f) * 0.2f
                 if (v < -0.9f) v = -0.9f + (v + 0.9f) * 0.2f
                 out[i] = v.coerceIn(-1f, 1f)

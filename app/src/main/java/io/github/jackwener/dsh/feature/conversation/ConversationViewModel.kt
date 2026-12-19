@@ -143,6 +143,8 @@ open class ConversationController(
     /** The composer took [SessionLive.restoredDraft] (queued messages handed back after a stop or failure). */
     fun consumeRestoredDraft() = store.consumeRestoredDraft(sessionId.value)
 
+    /** Call start: the conversation row exists before the mic opens. */
+    fun ensureCallSession() = store.ensureSession(sessionId.value)
     fun stop() = viewModelScope.launch { store.stop() }
     fun retry(e: TurnError) = viewModelScope.launch { store.retry(sessionId.value, e) }
     /** 继续 on a turn's end card (work remains). */

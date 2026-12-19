@@ -41,6 +41,8 @@
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <!-- Voice input in the composer (system SpeechRecognizer); asked for on the first mic tap. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Voice call: MODE_IN_COMMUNICATION + speaker routing silently no-op without it. -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- AlarmClock.ACTION_SET_ALARM / ACTION_SET_TIMER handlers (DeskClock HandleApiCalls) require it. -->
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
 

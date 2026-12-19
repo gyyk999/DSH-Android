@@ -278,6 +278,18 @@ class SessionStore @Inject constructor(
 
     fun newSessionId(): String = UUID.randomUUID().toString()
 
+    /** Voice call binds before listening: create the row now so a
+     *  quick-command-only call still appears in the drawer. */
+    fun ensureSession(sessionId: String) = scope.launch {
+        if (dao.get(sessionId) == null) {
+            val now = System.currentTimeMillis()
+            val live = flowOf(sessionId).value
+            dao.upsert(SessionEntity(sessionId, "语音通话", now, now, null,
+                running = false, preset = live.preset.id, modeId = live.modeId))
+            mutate(sessionId) { it.copy(exists = true, title = "语音通话") }
+        }
+    }
+
     /**
      * Which session [viewer] (a conversation screen: home, quick panel) shows; null when it goes
      * away. A session counts as seen while any viewer shows it (clears its completed-unread dot); also
