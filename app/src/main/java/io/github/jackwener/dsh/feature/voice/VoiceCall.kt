@@ -81,7 +81,17 @@ import java.util.Locale
  * broke the breath (the static Evan heard). Volume 0.92 avoids clipping.
  * One reply at a time: a new reply or user turn replaces queued speech.
  */
-private class Speaker(context: Context, private val scope: CoroutineScope) {
+private class Speaker(private val context: Context, private val scope: CoroutineScope) {
+    private val prefs = context.getSharedPreferences("voice_call", Context.MODE_PRIVATE)
+    /** "system" or an Edge voice id; persisted, switchable mid-call. */
+    var ttsVoice: String
+        get() = prefs.getString("tts_voice", EdgeTtsProtocol.VOICE) ?: EdgeTtsProtocol.VOICE
+        set(v) { prefs.edit().putString("tts_voice", v).apply() }
+    var ttsRate: String
+        get() = prefs.getString("tts_rate", EdgeTtsProtocol.DEFAULT_RATE) ?: EdgeTtsProtocol.DEFAULT_RATE
+        set(v) { prefs.edit().putString("tts_rate", v).apply() }
+    private var edgeJob: Job? = null
+    private var edgeSession: EdgeTtsSession? = null
     var speaking by mutableStateOf(false)
         private set
     /** Chunk actually playing now, for echo checks. */
@@ -218,6 +228,34 @@ private class Speaker(context: Context, private val scope: CoroutineScope) {
         queuedTextsState = chunks
         currentText = chunks.first()
         speaking = true
+        if (ttsVoice != "system") {
+            val gen = generation
+            val session = EdgeTtsSession(chunks.joinToString("\n"), ttsVoice, ttsRate)
+            edgeSession = session
+            edgeJob = scope.launch {
+                try {
+                    session.run { if (gen == generation) chineseMissing = false }
+                    if (gen == generation) finishSpeech()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: EdgeTtsException) {
+                    // Failure before any sound: fall back to system voice;
+                    // after speech started, never repeat the reply.
+                    if (gen == generation) {
+                        if (e.playedAudio) finishSpeech() else enqueueOrWait(chunks)
+                    }
+                } catch (t: Throwable) {
+                    if (gen == generation) enqueueOrWait(chunks)
+                } finally {
+                    if (gen == generation) { edgeSession = null; edgeJob = null }
+                }
+            }
+            return
+        }
+        enqueueOrWait(chunks)
+    }
+
+    private fun enqueueOrWait(chunks: List<String>) {
         if (!ready) {
             waiting = chunks
             val gen = generation
@@ -263,6 +301,8 @@ private class Speaker(context: Context, private val scope: CoroutineScope) {
             lastEndedAt = System.currentTimeMillis()
             for (i in recent.indices) recent[i] = recent[i].first to lastEndedAt
         }
+        edgeSession?.stop(); edgeSession = null
+        edgeJob?.cancel(); edgeJob = null
         waiting = emptyList(); queued.clear()
         queuedTextsState = emptyList(); currentText = ""; speaking = false
         runCatching { tts.stop() }
@@ -450,6 +490,45 @@ class VoiceCallController private constructor(private val appContext: Context) {
         stopListening()
         partial = ""
         startListening()
+    }
+
+    /** Read-aloud voice label: Edge voices cycle, then system, persisted. */
+    var ttsTick by mutableStateOf(0)
+        private set
+    val ttsLabel: String get() {
+        ttsTick // recompose on switch
+        val v = speaker?.ttsVoice ?: appContext.getSharedPreferences("voice_call", Context.MODE_PRIVATE)
+            .getString("tts_voice", EdgeTtsProtocol.VOICE)
+        val name = EdgeTtsProtocol.VOICES.firstOrNull { it.second == v }?.first
+        return if (name != null) "Edge·$name" else "系统语音"
+    }
+    val ttsRateLabel: String get() {
+        ttsTick
+        val r = speaker?.ttsRate ?: appContext.getSharedPreferences("voice_call", Context.MODE_PRIVATE)
+            .getString("tts_rate", EdgeTtsProtocol.DEFAULT_RATE)
+        return EdgeTtsProtocol.RATE_PRESETS.firstOrNull { it.first == r }?.second ?: "自然"
+    }
+    fun switchTtsVoice() {
+        val order = EdgeTtsProtocol.VOICES.map { it.second } + "system"
+        val cur = speaker?.ttsVoice ?: order[0]
+        val next = order[(order.indexOf(cur) + 1).mod(order.size)]
+        speaker?.ttsVoice = next
+        appContext.getSharedPreferences("voice_call", Context.MODE_PRIVATE)
+            .edit().putString("tts_voice", next).apply()
+        ttsTick++
+        note = "朗读已切换：$ttsLabel"
+        speaker?.announce("你好，我是这个声音，听着顺耳吗？")
+    }
+    fun switchTtsRate() {
+        val order = EdgeTtsProtocol.RATE_PRESETS.map { it.first }
+        val cur = speaker?.ttsRate ?: EdgeTtsProtocol.DEFAULT_RATE
+        val next = order[(order.indexOf(cur) + 1).mod(order.size)]
+        speaker?.ttsRate = next
+        appContext.getSharedPreferences("voice_call", Context.MODE_PRIVATE)
+            .edit().putString("tts_rate", next).apply()
+        ttsTick++
+        note = "语速：$ttsRateLabel"
+        speaker?.announce("语速调好了，听着顺耳吗？")
     }
 
     private fun stopListening() {
@@ -1123,6 +1202,19 @@ fun VoiceCallOverlay(call: VoiceCallController, live: SessionLive) {
                 .pressable({ call.switchEngine() }, Radius.sm)
                 .padding(horizontal = 12.dp, vertical = 6.dp),
             style = DshType.xs13m, color = c.labelSecondary)
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("朗读：" + call.ttsLabel + "（点按切换）",
+                Modifier.clip(Radius.sm).background(c.bgLayer2)
+                    .pressable({ call.switchTtsVoice() }, Radius.sm)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                style = DshType.xs13m, color = c.labelSecondary)
+            Text("语速：" + call.ttsRateLabel,
+                Modifier.clip(Radius.sm).background(c.bgLayer2)
+                    .pressable({ call.switchTtsRate() }, Radius.sm)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                style = DshType.xs13m, color = c.labelSecondary)
+        }
         Spacer(Modifier.height(12.dp))
         val shown = call.partial.ifBlank { call.lastHeard }
         if (shown.isNotBlank()) Text("你说：$shown", style = DshType.s14, color = c.labelSecondary,
