@@ -68,11 +68,22 @@ object VoiceCallText {
         s = s.replace(Regex("(?m)^\\s*(?:[-*+]|\\d+[.、)])\\s+"), "")
         s = s.replace(Regex("\\n{2,}"), "。")
         s = s.replace("\n", " ")
+        // Parenthetical asides are for reading, never spoken.
+        repeat(3) { s = s.replace(Regex("[（(\\[【][^（()）\\[\\]【】]*[）)\\]】]"), "") }
         s = s.replace(Regex("[*_~#]"), "")
         s = s.replace(Regex("\\s+"), " ")
         s = s.replace(Regex("([。！？!?；;])\\1+"), "$1")
         s = s.replace(Regex("。([，。！？!?；;])"), "$1")
-        return s.trim().trimStart('。', '，', ' ')
+        s = s.trim().trimStart('。', '，', ' ')
+        // Never read the same sentence or clause twice in one reply.
+        val seen = mutableSetOf<String>()
+        return sentences(s).filter { seen.add(normalize(it)) }
+            .joinToString("") { sentence ->
+                val seenClause = mutableSetOf<String>()
+                sentence.split(Regex("(?<=[，、；;])")).filter { clause ->
+                    val key = normalize(clause); key.isEmpty() || seenClause.add(key)
+                }.joinToString("")
+            }.replace(Regex("([，。！？!?；;])\\1+"), "$1")
     }
 
     /**
@@ -660,8 +671,8 @@ object VoiceCallText {
             .replace(Regex("(?<![A-Za-z])OK(?![A-Za-z])", RegexOption.IGNORE_CASE), "O K")
             .replace("...", "。").replace("…", "。")
             .replace(Regex("[：:]"), "，")
-            .replace(Regex("[（(\\[【]"), "，")
-            .replace(Regex("[）)\\]】]"), "，")
+            .replace(Regex("[（(\\[【][^（()）\\[\\]【】]*[）)\\]】]"), "")
+            .replace(Regex("[（()）\\[\\]【】]"), "，")
             .replace(Regex("(?<!\\d)/(?!\\d)"), "，")
             .replace("+", "加").replace("=", "等于")
             .replace(Regex("([。！？!?；;，,])\\1+"), "$1")

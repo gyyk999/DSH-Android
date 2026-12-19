@@ -203,6 +203,11 @@ class VoiceCallTextTest {
         assertFalse(VoiceCallText.normalizeForSpeech("好呀 (^_^) ❤️").contains("^"))
     }
 
+    @Test fun parenthesesAndRepeatsNotSpoken() {
+        assertEquals("弄好了。", VoiceCallText.spokenReply("弄好了（这个设置会影响所有应用）。弄好了。"))
+        assertFalse(VoiceCallText.spokenReply("已经打开了，已经打开了。").contains("已经打开了，已经打开了"))
+    }
+
     @Test fun sentencesKeepDecimalsAndClosers() {
         assertEquals(
             listOf("电量还剩3.5格。", "他说“好了。”", "下一句"),
