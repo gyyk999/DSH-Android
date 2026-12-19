@@ -217,14 +217,14 @@ object OfflineVoice {
             // Capture thread only reads into a ring queue; decode runs here.
             // Same-thread decode stalls used to overflow AudioRecord silently.
             val queue = ArrayBlockingQueue<FloatArray>(64) // ~1.9 s
-            @Volatile var droppedFrames = 0
+            val droppedFrames = java.util.concurrent.atomic.AtomicInteger(0)
             val producer = Thread {
                 val buf = ShortArray(480)
                 while (!stopped) {
                     val n = runCatching { rec.read(buf, 0, buf.size) }.getOrDefault(-1)
                     if (n <= 0) { if (stopped) break else continue }
                     val frame = FloatArray(n) { buf[it] / 32768f }
-                    if (!queue.offer(frame)) { queue.poll(); droppedFrames++; queue.offer(frame) }
+                    if (!queue.offer(frame)) { queue.poll(); droppedFrames.incrementAndGet(); queue.offer(frame) }
                 }
             }.apply { isDaemon = true; name = "voice-capture"; start() }
             val conditioner = VoiceCallText.MicConditioner()
@@ -246,7 +246,7 @@ object OfflineVoice {
                     if (nowMs - lastLogAt >= 1000) { lastLogAt = nowMs
                         android.util.Log.i("VoiceAudio", "preRms=" + preRms + " postRms=" + level +
                             " gain=" + conditioner.gain + " vadFrames=" + speechFrames +
-                            " dropped=" + droppedFrames + " partial=" + lastText) }
+                            " dropped=" + droppedFrames.get() + " partial=" + lastText) }
                     vad.acceptWaveform(samples)
                     if (runCatching { vad.isSpeechDetected() }.getOrDefault(false)) speechFrames++
                     stream.acceptWaveform(samples, 16000)
