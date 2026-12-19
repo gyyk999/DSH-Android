@@ -10,9 +10,14 @@ package io.github.jackwener.dsh.core.session
 object VoicePrompt {
     const val MARKER = "\n[voice]"
     const val FULL = MARKER +
-        " Dual-channel reply: spoken summary, blank line, then full screen detail." +
-        " Spoken: 3-5 sentences, result first, formal but natural; person = identity/work/why known," +
-        " topic = conclusion/cause/impact; rankings top 3, short lists complete, steps = total+first+last;" +
+        " Dual-channel reply: spoken part, blank line, then screen part." +
+        " Greeting/casual/simple question: spoken = 1-2 short colloquial sentences" +
+        " (e.g. greeting -> say hello, I am DSH, an assistant running on your phone);" +
+        " screen = same natural prose, slightly fuller. Never split identity/location/purpose" +
+        " or any simple answer into labelled bullets. Lists only when asked or content is a list." +
+        " Substantive answer: spoken 3-5 sentences, result first, formal but natural;" +
+        " person = identity/work/why known, topic = conclusion/cause/impact;" +
+        " rankings top 3, short lists complete, steps = total+first+last;" +
         " trivial action = 1 sentence; numbers in spoken Chinese."
     const val SHORT = MARKER
 
@@ -23,7 +28,10 @@ object VoicePrompt {
 
     /** The user's own words, without the voice instruction (new or legacy long form). */
     fun strip(text: String): String {
-        val cut = listOf(text.indexOf(MARKER), text.indexOf(LEGACY))
+        // Engine-generated titles flatten the newline to a space
+        // ("你好 [voice] Dual-channel..."), so cut at the bare marker too.
+        val cut = listOf(text.indexOf(MARKER), text.indexOf("[voice]"), text.indexOf(LEGACY),
+            text.indexOf("（语音通话中"))
             .filter { it >= 0 }.minOrNull() ?: return text
         return text.substring(0, cut).trimEnd()
     }

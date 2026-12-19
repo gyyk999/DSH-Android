@@ -177,7 +177,7 @@ private fun SessionRow(
                 }
             }
             Spacer(Modifier.width(6.dp))
-            Text(s.title.ifBlank { stringResource(R.string.untitled) }, Modifier.weight(1f), style = DshType.s14.copy(lineHeight = DshType.xs13.lineHeight),
+            Text(io.github.jackwener.dsh.core.session.VoicePrompt.strip(s.title).ifBlank { stringResource(R.string.untitled) }, Modifier.weight(1f), style = DshType.s14.copy(lineHeight = DshType.xs13.lineHeight),
                 color = if (s.archived) c.labelCaption else c.labelPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.width(8.dp))
             if (s.muted) {
