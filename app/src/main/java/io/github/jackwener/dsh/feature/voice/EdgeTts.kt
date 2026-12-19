@@ -53,11 +53,10 @@ internal object EdgeTtsProtocol {
         "云健" to "zh-CN-YunjianNeural",
     )
     const val VOICE = "zh-CN-XiaoxiaoNeural"
-    // Tuned natural defaults: previous +5% rate read fast/hoarse to Evan;
-    // -5% with neutral pitch is calmer and less robotic. Rate presets are
-    // user-switchable in the call UI.
-    const val DEFAULT_RATE = "-5%"
-    const val DEFAULT_PITCH = "+0Hz"
+    // Evan picked the bright Xiaoxiao sample by ear: normal rate, +6Hz pitch.
+    // Rate presets remain user-switchable in the call UI.
+    const val DEFAULT_RATE = "+0%"
+    const val DEFAULT_PITCH = "+6Hz"
     val RATE_PRESETS = listOf("-10%" to "稍慢", "-5%" to "自然", "+0%" to "正常", "+5%" to "稍快")
     private const val TRUSTED_CLIENT_TOKEN = "6A5AA1D4EAFF4E9FB37E23D68491D6F4"
     private const val CHROMIUM_FULL_VERSION = "143.0.3650.75"

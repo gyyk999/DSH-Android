@@ -331,6 +331,20 @@ private class Speaker(private val context: Context, private val scope: Coroutine
  */
 @Stable
 class VoiceCallController private constructor(private val appContext: Context) {
+    init {
+        // One-time migration to the bright Xiaoxiao sample Evan picked
+        // (+0% rate; +6Hz pitch is EdgeTtsProtocol.DEFAULT_PITCH). Existing
+        // installs may have the old -5% rate persisted, which would shadow
+        // the new default. Later manual voice/rate switches are untouched.
+        val prefs = appContext.getSharedPreferences("voice_call", Context.MODE_PRIVATE)
+        if (!prefs.getBoolean("tts_bright_xiaoxiao_v1", false)) {
+            prefs.edit()
+                .putString("tts_voice", EdgeTtsProtocol.VOICE)
+                .putString("tts_rate", EdgeTtsProtocol.DEFAULT_RATE)
+                .putBoolean("tts_bright_xiaoxiao_v1", true)
+                .apply()
+        }
+    }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     var active by mutableStateOf(false)
         private set
@@ -527,7 +541,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
         ttsTick
         val r = speaker?.ttsRate ?: appContext.getSharedPreferences("voice_call", Context.MODE_PRIVATE)
             .getString("tts_rate", EdgeTtsProtocol.DEFAULT_RATE)
-        return EdgeTtsProtocol.RATE_PRESETS.firstOrNull { it.first == r }?.second ?: "自然"
+        return EdgeTtsProtocol.RATE_PRESETS.firstOrNull { it.first == r }?.second ?: "正常"
     }
     fun switchTtsVoice() {
         val order = EdgeTtsProtocol.VOICES.map { it.second } + "system"
