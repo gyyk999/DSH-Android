@@ -267,14 +267,12 @@ object OfflineVoice {
         runCatching { File(c.filesDir, "voice-model-zh14m").deleteRecursively() }
         runCatching { File(c.filesDir, "voice-model").deleteRecursively() }
         val d = dir(c)
-        // Acoustic hotwords (P1): command/app vocabulary biased in decoding
-        // itself, not only corrected after. Needs modified beam search.
-        val hotwords = File(d, "hotwords.txt").apply {
-            writeText(listOf("打开抖音","打开微信","关闭抖音","往下滑","往上滑","下滑","上滑",
-                "打开评论区","评论区","点赞","回消息","续火花","热榜","热搜","返回","不用了",
-                "算了","关注","收藏","分享","刷新","截图","回桌面","暂停","播放")
-                .joinToString("\n") + "\n")
-        }
+        // NOTE: no acoustic hotwords / modified_beam_search here. That
+        // combination aborted natively inside sherpa on device
+        // (2026-12-19 voice-full: app crashed on launch because VoiceInput
+        // preloads this recognizer; a native abort cannot be caught by
+        // runCatching). Command vocabulary bias lives in the correction
+        // table + quick router instead, which cannot crash the process.
         val recognizer = OnlineRecognizer(null, OnlineRecognizerConfig(
             featConfig = FeatureConfig(sampleRate = 16000, featureDim = 80),
             modelConfig = OnlineModelConfig(
@@ -285,8 +283,7 @@ object OfflineVoice {
                 tokens = File(d, "tokens.txt").path, numThreads = 4, provider = "cpu"),
             endpointConfig = EndpointConfig(
                 rule1 = EndpointRule(false, 0.7f, 0f), rule2 = EndpointRule(true, 0.35f, 0f), rule3 = EndpointRule(false, 0f, 20f)), // rule2: 说完约0.5s自动确认;短指令在partial上已先执行,不等切句
-            enableEndpoint = true, decodingMethod = "modified_beam_search",
-            maxActivePaths = 4, hotwordsFile = hotwords.path, hotwordsScore = 2.0f))
+            enableEndpoint = true, decodingMethod = "greedy_search"))
         val vad = Vad(null, VadModelConfig(
             sileroVadModelConfig = SileroVadModelConfig(model = File(d, "silero_vad.onnx").path, threshold = 0.4f),
             sampleRate = 16000, numThreads = 1, provider = "cpu"))
