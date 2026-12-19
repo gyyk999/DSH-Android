@@ -498,7 +498,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
     }
 
     /** Settings-page engine choice; restarts listening if a call is live. */
-    fun setEngine(value: String) {
+    fun chooseEngine(value: String) {
         val next = if (value == "doubao") "doubao" else "system"
         if (next == engine && active) return
         engine = next

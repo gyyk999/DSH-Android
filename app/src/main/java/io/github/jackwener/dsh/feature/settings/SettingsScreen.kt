@@ -277,7 +277,7 @@ private fun GeneralSection(vm: SettingsViewModel) {
         SettingsRow("识别引擎", "小米系统引擎或豆包云端识别", divider = false, stacked = true) {
             Segmented(listOf("小米系统引擎", "豆包云端识别"),
                 if (call.engine == "doubao") 1 else 0,
-                { call.setEngine(if (it == 1) "doubao" else "system") })
+                { call.chooseEngine(if (it == 1) "doubao" else "system") })
         }
         var showDoubaoKey by remember { mutableStateOf(false) }
         var doubaoKeyTick by remember { mutableStateOf(0) }
