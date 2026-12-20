@@ -35,6 +35,13 @@ object VoiceCallText {
         return n.length <= 6 && STOP_WORDS.any { n.startsWith(it) }
     }
 
+    /** Whole utterance means end the call locally (never a model turn). */
+    fun isHangupCommand(text: String): Boolean {
+        var n = normalize(text)
+        for (pre in listOf("ok", "好的", "好", "嗯")) if (n.startsWith(pre)) n = n.removePrefix(pre)
+        return n in setOf("挂断", "挂了吧", "挂了", "结束通话", "挂电话", "拜拜", "再见")
+    }
+
     /** Passwords / verification codes must never be dictated into a session. */
     fun looksSensitive(text: String): Boolean {
         val hasSecretWord = listOf("密码", "验证码", "口令", "password").any { text.contains(it, ignoreCase = true) }
@@ -597,9 +604,12 @@ object VoiceCallText {
     enum class Quick { SWIPE_NEXT, SWIPE_PREV, SWIPE_LEFT, SWIPE_RIGHT, BACK, HOME,
         RECENTS, LIKE, COMMENTS, CLOSE_COMMENTS, PLAY_PAUSE, VOLUME_UP, VOLUME_DOWN,
         SCREENSHOT, OPEN_APP, CLOSE_APP, REPLY, FOLLOW, FAVORITE, SHARE, REFRESH,
-        TAP_CENTER, SEARCH }
+        TAP_CENTER, SEARCH, HANGUP, TAB, LOCK, NOTIFICATIONS, QUICK_SETTINGS,
+        FLASHLIGHT, MUTE, UNMUTE, BRIGHTNESS_UP, BRIGHTNESS_DOWN, NEXT_TRACK,
+        PREV_TRACK, WIFI_SETTINGS, BLUETOOTH_SETTINGS, FAST_FORWARD, REWIND,
+        LONG_PRESS, DOUBLE_TAP, SCROLL_TOP, INPUT_TEXT, BACKSPACE }
 
-    data class QuickCommand(val kind: Quick, val appName: String = "", val label: String)
+    data class QuickCommand(val kind: Quick, val appName: String = "", val label: String, val repeat: Int = 1)
 
     /** Apps the fast path can launch directly by name. */
     val QUICK_APPS = mapOf(
@@ -635,7 +645,7 @@ object VoiceCallText {
                 if (n.length > suf.length && n.endsWith(suf)) { n = n.removeSuffix(suf); stripped = true; break }
             }
         }
-        if (n.isEmpty() || n.length > 12) return null
+        if (n.isEmpty() || n.length > 24) return null
         // Collapse repeats: 下滑下滑 -> 下滑 (one swipe per utterance; say it again to repeat).
         for (w in listOf("往下滑", "往上滑", "下滑", "上滑", "下一个", "上一个")) {
             if (n == w + w || n == w + w + w) { n = w; break }
@@ -667,14 +677,64 @@ object VoiceCallText {
             "音量调大", "调大音量", "声音大一点", "大声点" -> QuickCommand(Quick.VOLUME_UP, label = "音量已调大")
             "音量调小", "调小音量", "声音小一点", "小声点" -> QuickCommand(Quick.VOLUME_DOWN, label = "音量已调小")
             "截图", "截屏" -> QuickCommand(Quick.SCREENSHOT, label = "已截图")
+            "打开消息页", "消息页", "私信", "打开私信", "消息界面", "消息面板" ->
+                QuickCommand(Quick.REPLY, label = "已打开消息")
+            "首页", "打开首页", "主页" -> QuickCommand(Quick.TAB, "首页", "已打开首页")
+            "发现页", "打开发现", "发现" -> QuickCommand(Quick.TAB, "发现", "已打开发现")
+            "我的", "我", "个人页", "打开我的" -> QuickCommand(Quick.TAB, "我", "已打开我的")
+            "挂断", "挂了吧", "结束通话", "挂电话" -> QuickCommand(Quick.HANGUP, label = "已挂断")
+            "锁屏" -> QuickCommand(Quick.LOCK, label = "已锁屏")
+            "通知栏", "打开通知栏", "下拉通知" -> QuickCommand(Quick.NOTIFICATIONS, label = "已打开通知栏")
+            "快速设置", "控制中心", "快捷开关" -> QuickCommand(Quick.QUICK_SETTINGS, label = "已打开快速设置")
+            "手电筒", "打开手电筒", "关手电筒", "关闭手电筒" -> QuickCommand(Quick.FLASHLIGHT, label = "已切换手电筒")
+            "静音" -> QuickCommand(Quick.MUTE, label = "已静音")
+            "取消静音", "恢复声音" -> QuickCommand(Quick.UNMUTE, label = "已取消静音")
+            "亮度调大", "调大亮度", "屏幕亮一点" -> QuickCommand(Quick.BRIGHTNESS_UP, label = "亮度已调大")
+            "亮度调小", "调小亮度", "屏幕暗一点" -> QuickCommand(Quick.BRIGHTNESS_DOWN, label = "亮度已调小")
+            "下一首", "切歌" -> QuickCommand(Quick.NEXT_TRACK, label = "已切下一首")
+            "上一首" -> QuickCommand(Quick.PREV_TRACK, label = "已切上一首")
+            "wifi设置", "无线网设置", "打开wifi" -> QuickCommand(Quick.WIFI_SETTINGS, label = "已打开WiFi设置")
+            "蓝牙设置", "打开蓝牙设置" -> QuickCommand(Quick.BLUETOOTH_SETTINGS, label = "已打开蓝牙设置")
+            "快进" -> QuickCommand(Quick.FAST_FORWARD, label = "已快进")
+            "快退", "后退十秒" -> QuickCommand(Quick.REWIND, label = "已快退")
+            "长按", "长按屏幕" -> QuickCommand(Quick.LONG_PRESS, label = "已长按")
+            "双击", "双击屏幕" -> QuickCommand(Quick.DOUBLE_TAP, label = "已双击")
+            "回到顶部", "回顶部", "到顶部" -> QuickCommand(Quick.SCROLL_TOP, label = "已回顶部")
+            "删掉", "退格", "删除一个字" -> QuickCommand(Quick.BACKSPACE, label = "已删一字")
             else -> {
                 val open = QUICK_APPS.keys.firstOrNull { n == "打开$it" || n == "开启$it" || n == "进$it" || n == "去$it" || n == "开$it" }
                 val close = QUICK_APPS.keys.firstOrNull {
                     n == "关闭$it" || n == "关掉$it" || n == "退出$it" || n == "关$it" || n == "把${it}关掉" || n == "把${it}关闭"
                 }
+                val counts = mapOf("两" to 2, "二" to 2, "三" to 3, "四" to 4, "五" to 5)
+                val repeatMatch = Regex("^(下滑|上滑|往下滑|往上滑)([两二三四五])次$").matchEntire(n)
+                val inputText = listOf("输入", "打字").firstOrNull { n.startsWith(it) && n.length > it.length }
+                    ?.let { n.removePrefix(it) }
+                // Dynamic app: any short name after 打开/关闭; VoiceCall resolves it
+                // against installed launcher apps and falls back to the model if unknown/ambiguous.
+                val dynOpen = listOf("打开", "开启", "进", "去", "开").firstOrNull {
+                    n.startsWith(it) && n.length in (it.length + 1)..(it.length + 8)
+                }?.let { n.removePrefix(it).removeSuffix("页").removeSuffix("界面").removeSuffix("面板") }
+                    ?.takeIf { name -> name.isNotEmpty() && name !in setOf("评论", "消息", "搜索", "通知栏", "手电筒", "首页", "发现", "我的") &&
+                        listOf("评论", "消息", "搜索", "下滑", "上滑", "点赞", "私信").none { it in name } &&
+                        QUICK_APPS.keys.none { name.startsWith(it) && name.length > it.length } }
+                val dynClose = listOf("关闭", "关掉", "退出", "关").firstOrNull {
+                    n.startsWith(it) && n.length in (it.length + 1)..(it.length + 8)
+                }?.let { n.removePrefix(it) }?.takeIf { it.isNotEmpty() }
                 when {
                     open != null -> QuickCommand(Quick.OPEN_APP, open, "已打开$open")
                     close != null -> QuickCommand(Quick.CLOSE_APP, close, "已关闭$close")
+                    repeatMatch != null -> {
+                        val down = repeatMatch.groupValues[1].contains("下")
+                        val c = counts[repeatMatch.groupValues[2]] ?: 2
+                        QuickCommand(if (down) Quick.SWIPE_NEXT else Quick.SWIPE_PREV,
+                            label = (if (down) "已下滑" else "已上滑") + "×" + c, repeat = c)
+                    }
+                    n == "连滑" -> QuickCommand(Quick.SWIPE_NEXT, label = "已下滑×3", repeat = 3)
+                    inputText != null && listOf("密码", "验证码", "口令").none { it in inputText } ->
+                        QuickCommand(Quick.INPUT_TEXT, inputText, "已输入")
+                    dynOpen != null -> QuickCommand(Quick.OPEN_APP, dynOpen, "已打开$dynOpen")
+                    dynClose != null -> QuickCommand(Quick.CLOSE_APP, dynClose, "已关闭$dynClose")
                     n == "关闭" || n == "退出" || n == "关掉" -> QuickCommand(Quick.CLOSE_APP, "", "已关闭")
                     else -> null
                 }

@@ -184,7 +184,7 @@ class EngineManager @Inject constructor(
      * when there is neither an API key nor an account login.
      */
     /** The running engine's channel, without starting one (null while stopped or starting). */
-    fun sdkIfReady(): JsonRpcPeer? = sdk?.takeIf { state.value == EngineState.Ready }
+    fun sdkIfReady(): JsonRpcPeer? = sdk?.takeIf { state.value == EngineState.Ready && !it.closed.isCompleted }
 
     suspend fun sdk(): JsonRpcPeer = sdk(null)
 
@@ -195,7 +195,7 @@ class EngineManager @Inject constructor(
     suspend fun sdk(route: EngineRoute?): JsonRpcPeer = mutex.withLock {
         val st = settings.current()
         val hasKey = secrets.read() != null
-        val peer = sdk?.takeIf { _state.value == EngineState.Ready }?.let { peer ->
+        val peer = sdk?.takeIf { _state.value == EngineState.Ready && !it.closed.isCompleted }?.let { peer ->
             val want = wantedRoute(st, hasKey)
             when {
                 sessions.get().hasEngineRuns() -> peer

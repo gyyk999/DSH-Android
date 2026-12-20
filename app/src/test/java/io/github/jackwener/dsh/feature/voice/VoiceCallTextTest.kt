@@ -353,4 +353,18 @@ class VoiceCallTextTest {
         assertTrue(!VoiceCallText.isIncompleteCommand("打开DSH"))
         assertTrue(!VoiceCallText.isIncompleteCommand("下滑"))
     }
+
+    @Test fun quickExpansion() {
+        fun q(t: String) = VoiceCallText.quickCommand(t)
+        assertEquals(VoiceCallText.Quick.REPLY, q("打开消息页")?.kind)
+        assertEquals(VoiceCallText.Quick.TAB, q("首页")?.kind)
+        assertTrue(VoiceCallText.isHangupCommand("OK，挂了吧"))
+        assertEquals("拼多多", q("打开拼多多")?.appName)
+        assertEquals(3, q("下滑三次")?.repeat)
+        assertEquals(VoiceCallText.Quick.LOCK, q("锁屏")?.kind)
+        assertEquals(VoiceCallText.Quick.INPUT_TEXT, q("输入你好")?.kind)
+        assertEquals(null, q("输入密码1234"))
+        // Compound known-app op must not be hijacked by dynamic-app matching.
+        assertEquals(2, VoiceCallText.quickSequence("打开抖音评论区")!!.size)
+    }
 }

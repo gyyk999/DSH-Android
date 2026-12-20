@@ -438,6 +438,46 @@ class VoiceCallController private constructor(private val appContext: Context) {
         speaker?.announce("没听清，你再说一下。")
     }
     private var lastQuickSeq: List<VoiceCallText.QuickCommand>? = null
+    // Quick-record merge: consecutive same commands within the window become one ×N notice.
+    private var flashOn = false
+    private var pendingRecordLabel: String? = null
+    private var pendingRecordCount = 0
+    private var pendingRecordJob: Job? = null
+    private fun recordQuickMerged(label: String) {
+        val sid = sessionId ?: vm?.id ?: return
+        if (pendingRecordLabel == label) pendingRecordCount++ else {
+            flushQuickRecord(); pendingRecordLabel = label; pendingRecordCount = 1
+        }
+        pendingRecordJob?.cancel()
+        pendingRecordJob = scope.launch { delay(1_200); flushQuickRecord() }
+    }
+    private fun flushQuickRecord() {
+        val label = pendingRecordLabel ?: return
+        val sid = sessionId ?: vm?.id
+        pendingRecordLabel = null; val count = pendingRecordCount; pendingRecordCount = 0
+        pendingRecordJob?.cancel(); pendingRecordJob = null
+        if (sid != null) vm?.recordQuick(sid, "⚡ " + label + if (count > 1) " ×$count" else "")
+    }
+    /** Installed launcher app package by exact/normalised label; null = unknown or ambiguous (model decides). */
+    private fun resolveInstalledApp(name: String): String? {
+        VoiceCallText.QUICK_APPS[name]?.let { return it }
+        val pm = appContext.packageManager
+        val want = VoiceCallText.normalize(name)
+        val hits = pm.queryIntentActivities(
+            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+            .filter { VoiceCallText.normalize(it.loadLabel(pm).toString()) == want }
+            .map { it.activityInfo.packageName }.distinct()
+        return hits.singleOrNull()
+    }
+    private fun quickSeqViable(seq: List<VoiceCallText.QuickCommand>, partial: Boolean): Boolean =
+        seq.all { step ->
+            when (step.kind) {
+                VoiceCallText.Quick.OPEN_APP, VoiceCallText.Quick.CLOSE_APP ->
+                    step.appName.isEmpty() || resolveInstalledApp(step.appName) != null
+                VoiceCallText.Quick.INPUT_TEXT -> !partial
+                else -> true
+            }
+        }
     private var quickJobs = mutableListOf<Job>()
     /** Screen cache (P1): last accessibility snapshot + package + time,
      *  so 评论/点赞 do not full-scan the tree on every command. */
@@ -611,9 +651,13 @@ class VoiceCallController private constructor(private val appContext: Context) {
                         // moves the moment it is recognised. Echo of our own
                         // TTS and a pending approval card block it; side talk
                         // never matches a whole-utterance quick command.
-                        val quickSeq = if (VoiceCallText.normalize(partial) in
+                        if (VoiceCallText.isHangupCommand(partial) && !isOwnEcho(partial)) {
+                            recordQuickMerged("已挂断"); flushQuickRecord(); end(); return
+                        }
+                        val quickSeq = (if (VoiceCallText.normalize(partial) in
                                 setOf("再来一下", "再来一次", "重复一下", "再滑一下")) lastQuickSeq
-                            else VoiceCallText.quickSequence(partial)
+                            else VoiceCallText.quickSequence(partial))
+                            ?.takeIf { quickSeqViable(it, partial = true) }
                         if (quickSeq != null && (VoiceCallText.normalize(partial) != fastPartialText ||
                                 System.currentTimeMillis() - fastPartialAt > 900) &&
                             !isOwnEcho(partial) &&
@@ -649,6 +693,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
 
     fun end() {
         if (!active) return
+        flushQuickRecord()
         active = false; preparing = null; partial = ""; level = 0f
         stopListening()
         cancelGen++ // no queued quick gesture may land after hangup
@@ -788,6 +833,9 @@ class VoiceCallController private constructor(private val appContext: Context) {
         // echoed reply can never re-trigger anything. Short stop words
         // shouted by the user are exempt (isOwnEcho).
         if (isOwnEcho(text)) return
+        if (VoiceCallText.isHangupCommand(text)) {
+            recordQuickMerged("已挂断"); flushQuickRecord(); end(); return
+        }
         if (VoiceCallText.isStopCommand(text)) {
             if (now - lastStopAt < 1_200) return // partial+final double-fire latch
             lastStopAt = now
@@ -816,9 +864,9 @@ class VoiceCallController private constructor(private val appContext: Context) {
             now - fastFinalSkipAt < 4_000) { fastFinalSkipText = ""; return }
         // Instant screen ops that arrived as a final (partial missed):
         // run locally, no model turn, stay in the current app.
-        val finalSeq = if (VoiceCallText.normalize(text) in
+        val finalSeq = (if (VoiceCallText.normalize(text) in
                 setOf("再来一下", "再来一次", "重复一下", "再滑一下")) lastQuickSeq
-            else VoiceCallText.quickSequence(text)
+            else VoiceCallText.quickSequence(text))?.takeIf { quickSeqViable(it, partial = false) }
         finalSeq?.let { seq ->
             if (live.running) { cancelGen++; suppressNextReply = true; vm.stop() }
             if (runSequence(seq)) {
@@ -836,6 +884,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
         val target = sessionId ?: vm.id
         val suffix = if (instructedSessions.add(target)) VoicePrompt.FULL else VoicePrompt.SHORT
         // Receipt before acting; the reply itself confirms only what matters.
+        flushQuickRecord()
         speaker?.announce("好。")
         vm.sendTo(target, text + suffix, now = live.running)
     }
@@ -867,14 +916,21 @@ class VoiceCallController private constructor(private val appContext: Context) {
             for ((i, step) in seq.withIndex()) {
                 if (gen != cancelGen || !active) return@launch
                 val t0 = System.currentTimeMillis()
-                if (!runQuick(step)) {
+                var ok = true
+                repeat(step.repeat.coerceIn(1, 5)) { idx ->
+                    if (idx > 0) delay(450)
+                    if (!runQuick(step)) ok = false
+                }
+                if (!ok) {
+                    recordQuickMerged(step.label + "（没找到入口）")
                     note = "没找到入口，你再说一次"
                     speaker?.announce("没找到入口，你再说一次。")
                     return@launch
                 }
+                recordQuickMerged(step.label)
                 latency("step-" + step.kind, t0)
                 if (step.kind == VoiceCallText.Quick.OPEN_APP) {
-                    val pkg = VoiceCallText.QUICK_APPS[step.appName]
+                    val pkg = resolveInstalledApp(step.appName)
                     var waited = 0L
                     while (pkg != null && DshAccessibilityService.foregroundPackage.value != pkg &&
                         waited < 2_500 && gen == cancelGen && active) {
@@ -946,7 +1002,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
         val videoApp = fg in setOf("com.ss.android.ugc.aweme", "tv.danmaku.bili", "com.xingin.xhs")
         val done = when (quick.kind) {
             VoiceCallText.Quick.OPEN_APP -> {
-                val pkg = VoiceCallText.QUICK_APPS[quick.appName]
+                val pkg = resolveInstalledApp(quick.appName)
                 val intent = pkg?.let { appContext.packageManager.getLaunchIntentForPackage(it) }
                 if (intent == null) false else {
                     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -956,7 +1012,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
             VoiceCallText.Quick.CLOSE_APP -> {
                 // Home at once + kill background process: no model hunt for
                 // how to close, no recents swipe dance.
-                val pkg = VoiceCallText.QUICK_APPS[quick.appName] ?: fg
+                val pkg = if (quick.appName.isEmpty()) fg else resolveInstalledApp(quick.appName)
                 val homed = svc?.performGlobalAction(
                     android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME) == true
                 if (pkg != null) runCatching {
@@ -974,6 +1030,61 @@ class VoiceCallController private constructor(private val appContext: Context) {
                     true
                 }
             }
+            VoiceCallText.Quick.HANGUP -> { scope.launch { end() }; true }
+            VoiceCallText.Quick.INPUT_TEXT ->
+                svc?.commitViaA11yInput(quick.appName, replace = false) == true
+            VoiceCallText.Quick.BACKSPACE -> svc?.deleteBackward() == true
+            VoiceCallText.Quick.FLASHLIGHT -> {
+                val cm = appContext.getSystemService(android.hardware.camera2.CameraManager::class.java)
+                val camId = cm?.cameraIdList?.firstOrNull { id ->
+                    cm.getCameraCharacteristics(id)
+                        .get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                }
+                if (cm == null || camId == null) false else runCatching {
+                    flashOn = !flashOn; cm.setTorchMode(camId, flashOn); true
+                }.getOrDefault(false)
+            }
+            VoiceCallText.Quick.MUTE, VoiceCallText.Quick.UNMUTE -> {
+                val am = appContext.getSystemService(AudioManager::class.java)
+                if (am == null) false else {
+                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC,
+                        if (quick.kind == VoiceCallText.Quick.MUTE) AudioManager.ADJUST_MUTE
+                        else AudioManager.ADJUST_UNMUTE, 0); true
+                }
+            }
+            VoiceCallText.Quick.BRIGHTNESS_UP, VoiceCallText.Quick.BRIGHTNESS_DOWN -> {
+                if (!Settings.System.canWrite(appContext)) {
+                    runCatching { appContext.startActivity(
+                        Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                            android.net.Uri.parse("package:" + appContext.packageName))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                    false
+                } else runCatching {
+                    val cur = Settings.System.getInt(appContext.contentResolver,
+                        Settings.System.SCREEN_BRIGHTNESS, 128)
+                    val next = (cur + if (quick.kind == VoiceCallText.Quick.BRIGHTNESS_UP) 40 else -40)
+                        .coerceIn(10, 255)
+                    Settings.System.putInt(appContext.contentResolver,
+                        Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
+                    Settings.System.putInt(appContext.contentResolver,
+                        Settings.System.SCREEN_BRIGHTNESS, next)
+                }.isSuccess
+            }
+            VoiceCallText.Quick.NEXT_TRACK, VoiceCallText.Quick.PREV_TRACK -> {
+                val am = appContext.getSystemService(AudioManager::class.java)
+                if (am == null) false else {
+                    val code = if (quick.kind == VoiceCallText.Quick.NEXT_TRACK)
+                        android.view.KeyEvent.KEYCODE_MEDIA_NEXT else android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS
+                    am.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, code))
+                    am.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, code))
+                    true
+                }
+            }
+            VoiceCallText.Quick.WIFI_SETTINGS, VoiceCallText.Quick.BLUETOOTH_SETTINGS ->
+                runCatching { appContext.startActivity(Intent(
+                    if (quick.kind == VoiceCallText.Quick.WIFI_SETTINGS) Settings.ACTION_WIFI_SETTINGS
+                    else Settings.ACTION_BLUETOOTH_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true }.getOrDefault(false)
             else -> {
                 if (svc == null) false else when (quick.kind) {
                     // "往下滑" = next video: finger swipes up. 220 ms, centre column.
@@ -1014,6 +1125,43 @@ class VoiceCallController private constructor(private val appContext: Context) {
                     VoiceCallText.Quick.PLAY_PAUSE -> if (videoApp) {
                         quickJobs += scope.launch(Dispatchers.IO) { svc.tap(w * 0.5f, h * 0.45f, 40) }; true
                     } else false
+                    VoiceCallText.Quick.TAB -> {
+                        val x = when (quick.appName) {
+                            "首页" -> 0.10f; "发现" -> 0.30f; "我" -> 0.90f; else -> 0.5f
+                        }
+                        if (fg == "com.ss.android.ugc.aweme") tapAt(x, 0.965f)
+                        else tapNode(null, false, quick.appName)
+                    }
+                    VoiceCallText.Quick.LOCK ->
+                        svc.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN)
+                    VoiceCallText.Quick.NOTIFICATIONS ->
+                        svc.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS)
+                    VoiceCallText.Quick.QUICK_SETTINGS ->
+                        svc.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS)
+                    VoiceCallText.Quick.FAST_FORWARD -> {
+                        quickJobs += scope.launch(Dispatchers.IO) {
+                            svc.tap(w * 0.82f, h * 0.45f, 40); delay(80); svc.tap(w * 0.82f, h * 0.45f, 40)
+                        }; true
+                    }
+                    VoiceCallText.Quick.REWIND -> {
+                        quickJobs += scope.launch(Dispatchers.IO) {
+                            svc.tap(w * 0.18f, h * 0.45f, 40); delay(80); svc.tap(w * 0.18f, h * 0.45f, 40)
+                        }; true
+                    }
+                    VoiceCallText.Quick.LONG_PRESS -> {
+                        quickJobs += scope.launch(Dispatchers.IO) { svc.tap(w * 0.5f, h * 0.45f, 600) }; true
+                    }
+                    VoiceCallText.Quick.DOUBLE_TAP -> {
+                        quickJobs += scope.launch(Dispatchers.IO) {
+                            svc.tap(w * 0.5f, h * 0.45f, 40); delay(80); svc.tap(w * 0.5f, h * 0.45f, 40)
+                        }; true
+                    }
+                    VoiceCallText.Quick.SCROLL_TOP -> {
+                        quickJobs += scope.launch(Dispatchers.IO) {
+                            repeat(3) { svc.swipe(w * 0.5f, h * 0.25f, w * 0.5f, h * 0.80f, 140); delay(120) }
+                        }; true
+                    }
+                    else -> false
                 }
             }
         }

@@ -78,6 +78,9 @@ enum class ApprovalOutcome { AllowOnce, AllowSession, Reject }
 /** The engine refused a conversation's model route (`android/session/model`, #53). */
 class SessionModelRefused(val label: String, message: String, cause: Throwable) : Exception(message, cause)
 
+/** Engine pipe died (EPIPE/channel closed): not a model refusal; safe to retry on a fresh engine before prompt is sent. */
+class EngineChannelClosed(message: String, cause: Throwable) : Exception(message, cause)
+
 /**
  * Sessions: sends prompts, persists every `session.event` (plus app-local error/stop records) as
  * the single log both the conversation and trajectory views project from, keeps the app-side
@@ -280,6 +283,14 @@ class SessionStore @Inject constructor(
 
     /** Voice call binds before listening: create the row now so a
      *  quick-command-only call still appears in the drawer. */
+    /** Visible local record for a voice quick command (no model turn). Consecutive repeats are merged by caller. */
+    fun recordQuick(sessionId: String, text: String) = scope.launch {
+        appendLocal(sessionId, "app/notice", buildJsonObject { put("kind", "quick"); put("text", text) })
+    }
+
+    /** Synchronous stop intent: prompts arriving after this wait for the stop to finish instead of writing to the dying pipe. */
+    fun markStopping() { stopping = true }
+
     fun ensureSession(sessionId: String) = scope.launch {
         if (dao.get(sessionId) == null) {
             val now = System.currentTimeMillis()
@@ -419,18 +430,29 @@ class SessionStore @Inject constructor(
         }
         try {
             val model = runModel(sessionId)
-            val sdk = engine.sdk(engine.sessionRoute(model))
+            // A quick command / stop may be killing the engine right now: wait it out
+            // (bounded) so this prompt starts a fresh engine instead of EPIPE.
+            var waitedStop = 0L
+            while (stopping && waitedStop < 12_000) { delay(50); waitedStop += 50 }
+            var sdk = engine.sdk(engine.sessionRoute(model))
             mutate(sessionId) { it.copy(startingEngine = false) }
             engine.markSessionOpened()
-            val gen = engine.generation
-            if (resumedIn[sessionId] != gen && (live.events.none { it.seq >= 0 } || resume(sdk, sessionId))) resumedIn[sessionId] = gen
-            // The guard needs the conversation's permission mode (ENGINE-CONTRACT: android/session/permission),
-            // plugin-mode its session mode (android/session/mode); both are re-sent before every prompt,
-            // also after a resume (a new engine generation knows neither).
-            sendPreset(sdk, sessionId, flowOf(sessionId).value.preset)
-            sendMode(sdk, sessionId, flowOf(sessionId).value.modeId)
-            // Its level is checked against what this engine reported (refreshed at start).
-            sendModel(sdk, sessionId, engine.sessionRoute(model))
+            var gen = engine.generation
+            suspend fun prepare(peer: JsonRpcPeer) {
+                if (resumedIn[sessionId] != gen && (live.events.none { it.seq >= 0 } || resume(peer, sessionId))) resumedIn[sessionId] = gen
+                sendPreset(peer, sessionId, flowOf(sessionId).value.preset)
+                sendMode(peer, sessionId, flowOf(sessionId).value.modeId)
+                sendModel(peer, sessionId, engine.sessionRoute(model))
+            }
+            try { prepare(sdk) } catch (e: EngineChannelClosed) {
+                // Pipe died before the prompt was sent: fresh engine, prepare once more.
+                android.util.Log.w(TAG, "engine channel closed before prompt $sessionId; restarting and retrying", e)
+                resumedIn.remove(sessionId)
+                var w2 = 0L; while (stopping && w2 < 12_000) { delay(50); w2 += 50 }
+                sdk = engine.sdk(engine.sessionRoute(model)); gen = engine.generation
+                engine.markSessionOpened()
+                prepare(sdk)
+            }
             val request = buildJsonObject {
                 put("sessionId", sessionId)
                 putJsonArray("contentBlocks") {
@@ -454,6 +476,8 @@ class SessionStore @Inject constructor(
             }
         } catch (e: NoCredentialsException) {
             fail(sessionId, "no_credentials", e.message ?: "", null, retryText)
+        } catch (e: EngineChannelClosed) {
+            fail(sessionId, "engine", "引擎连接已断开，请重试", null, retryText)
         } catch (e: SessionModelRefused) {
             fail(sessionId, "engine", context.getString(R.string.err_session_model, e.label, e.message ?: ""), null, retryText)
         } catch (e: EngineBackgroundStartException) {
@@ -576,7 +600,8 @@ class SessionStore @Inject constructor(
         // No queued screen/app action may land after the user stopped.
         running.forEach { capabilities.onUserStop(it) }
         stopping = true
-        try { engine.stop() } finally { stopping = false }
+        try {
+        engine.stop()
         cancelPending()
         running.forEach { id ->
             dao.setRunning(id, false)
@@ -584,6 +609,7 @@ class SessionStore @Inject constructor(
             appendLocal(id, "app/stopped", JsonObject(emptyMap()))
             mutate(id) { it.idle() }
         }
+        } finally { stopping = false }
     }
 
     /**
@@ -707,8 +733,11 @@ class SessionStore @Inject constructor(
                 android.util.Log.w(TAG, "android/session/model unsupported by this engine: ${e.message}")
                 return
             }
+            val msg = e.message ?: ""
+            if (sdk.closed.isCompleted || listOf("EPIPE", "channel closed", "Broken pipe", "sdk channel").any { it in msg })
+                throw EngineChannelClosed(msg, e)
             val label = settings.current().providers.firstOrNull { it.id == route.provider }?.name?.let { "$it / ${route.model}" } ?: route.model
-            throw SessionModelRefused(label, e.message ?: "", e)
+            throw SessionModelRefused(label, msg, e)
         }
     }
 

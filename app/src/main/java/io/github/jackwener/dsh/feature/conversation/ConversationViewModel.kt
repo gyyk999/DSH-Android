@@ -145,7 +145,8 @@ open class ConversationController(
 
     /** Call start: the conversation row exists before the mic opens. */
     fun ensureCallSession() = store.ensureSession(sessionId.value)
-    fun stop() = viewModelScope.launch { store.stop() }
+    fun stop() { store.markStopping(); viewModelScope.launch { store.stop() } }
+    fun recordQuick(id: String, text: String) = store.recordQuick(id, text)
     fun retry(e: TurnError) = viewModelScope.launch { store.retry(sessionId.value, e) }
     /** 继续 on a turn's end card (work remains). */
     fun continueTask() = viewModelScope.launch { store.continueTask(sessionId.value) }
