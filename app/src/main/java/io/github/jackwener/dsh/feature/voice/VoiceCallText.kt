@@ -223,12 +223,9 @@ object VoiceCallText {
         if (n in setOf("嗯", "对", "对对", "好", "好的", "知道了", "行", "可以", "哦")) return false
         if (n.length < 2 || isNoiseUtterance(partial)) return false
         if (speakingTexts.any { isEcho(partial, it) }) return false
-        // Side conversation over the reply must not cut it off: only speech
-        // that already reads as addressed to DSH (command/query opening,
-        // explicit address, stop) barges in. The full gate re-judges the
-        // finished utterance, so a false start here only costs the tail of
-        // one read-out, never a wrong execution.
-        return isAddressedOpening(n)
+        // Any real user speech over playback barges in; echo/backchannel
+        // checks above are the only guards.
+        return true
     }
 
     /** Echo against everything queued to be read, not just the sentence playing now. */
@@ -917,20 +914,6 @@ object VoiceCallText {
             return if (seq[0].kind == Quick.OPEN_APP) listOf("好。", "已打开。")
             else listOf("好。")
         return listOf("好。", seq.last().label + "。")
-    }
-
-    /**
-     * Heard speech that reads as addressed but could not be understood:
-     * short, no command/query signal, not clear side talk. The call says
-     * 没听清，你再说一下 once -- never bounces back to typing.
-     */
-    fun isUnclearHeard(text: String): Boolean {
-        val n = normalize(text)
-        if (n.isEmpty() || isNoiseUtterance(text)) return true
-        if (quickSequence(text) != null) return false
-        if (STRONG_QUERY.any { it in n }) return false
-        if (SIDE_TALK.any { it in n } || NARRATIVE_STARTS.any { n.startsWith(it) }) return false
-        return n.length <= 12 && addressScore(text, engaged = true) < 3
     }
 
     // ---- Call island (灵动岛) ----

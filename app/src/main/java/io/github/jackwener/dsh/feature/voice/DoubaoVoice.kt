@@ -51,10 +51,12 @@ class DoubaoVoice(private val context: Context, private val apiKey: String) {
     private var seq = 1
     private var lastDefinite = ""
     private var lastPartial = ""
+    private var pendingFinal = ""
+    @Volatile private var finalGen = 0
     private var heardSpeechAt = 0L
 
     fun stop() {
-        stopped.set(true)
+        stopped.set(true); finalGen++; pendingFinal = ""
         runCatching { ws?.cancel() }; ws = null
         runCatching { record?.stop() }; runCatching { record?.release() }; record = null
     }
@@ -115,7 +117,7 @@ class DoubaoVoice(private val context: Context, private val apiKey: String) {
                 .put("enable_itn", true).put("enable_punc", true)
                 .put("enable_nonstream", true)
                 .put("show_utterances", true)
-                .put("end_window_size", 800)
+                .put("end_window_size", 2000)
                 .put("corpus", JSONObject().put("context", contextJson)))
         return json.toString().toByteArray(Charsets.UTF_8)
     }
@@ -173,12 +175,31 @@ class DoubaoVoice(private val context: Context, private val apiKey: String) {
                 if (u.optBoolean("definite")) {
                     if (text != lastDefinite) {
                         lastDefinite = text; lastPartial = ""
-                        Log.i(TAG, "final len=" + text.length)
-                        cb.onFinal(text)
+                        // Merge definite fragments of one long sentence and
+                        // wait briefly for continuation before dispatch.
+                        pendingFinal = if (pendingFinal.isEmpty()) text else pendingFinal + text
+                        val gen = ++finalGen
+                        thread(name = "doubao-final-merge", isDaemon = true) {
+                            Thread.sleep(900)
+                            if (!stopped.get() && gen == finalGen && pendingFinal.isNotEmpty()) {
+                                val merged = pendingFinal; pendingFinal = ""
+                                Log.i(TAG, "final merged len=" + merged.length)
+                                cb.onFinal(merged)
+                            }
+                        }
                     }
                 } else if (text != lastPartial) {
                     lastPartial = text
-                    cb.onPartial(text)
+                    // User is still speaking: hold pending final, flush later
+                    // if no further definite fragment arrives.
+                    val gen = ++finalGen
+                    if (pendingFinal.isNotEmpty()) thread(name = "doubao-final-merge", isDaemon = true) {
+                        Thread.sleep(1600)
+                        if (!stopped.get() && gen == finalGen && pendingFinal.isNotEmpty()) {
+                            val merged = pendingFinal; pendingFinal = ""; cb.onFinal(merged)
+                        }
+                    }
+                    cb.onPartial(if (pendingFinal.isEmpty()) text else pendingFinal + text)
                 }
             }
         } else {

@@ -134,11 +134,7 @@ private class Speaker(
     /** When audio actually stopped (natural finish or cut). */
     var lastEndedAt = 0L
         private set
-    fun echoTexts(): List<String> {
-        val cutoff = System.currentTimeMillis() - ECHO_MEMORY_MS
-        recent.removeAll { it.second < cutoff }
-        return queuedTextsState + recent.map { it.first }
-    }
+    fun echoTexts(): List<String> = if (speaking) queuedTextsState else emptyList()
     fun msSinceSpeechEnd(): Long = when {
         speaking -> 0L
         lastEndedAt == 0L -> Long.MAX_VALUE // never spoke: no echo tail
@@ -332,7 +328,6 @@ private class Speaker(
 
     private companion object {
         const val READY_TIMEOUT_MS = 3_000L
-        const val ECHO_MEMORY_MS = 10_000L
         const val SPEAKING_HOLD_MS = 700L
     }
 }
@@ -455,12 +450,11 @@ class VoiceCallController private constructor(private val appContext: Context) {
     private var phaseCandidateTicks = 0
     private fun echoTexts(): List<String> = speaker?.echoTexts().orEmpty()
     /** Speaking now, or the room/ASR tail of our own voice is still arriving. */
-    private fun inEchoTail(): Boolean =
-        speaking || (speaker?.msSinceSpeechEnd() ?: Long.MAX_VALUE) < ECHO_TAIL_MS
+    private fun inEchoTail(): Boolean = speaking
     /** True when [text] is our own TTS heard back. A short stop word the
      *  user shouts over the reply is never treated as echo. */
     private fun isOwnEcho(text: String): Boolean =
-        VoiceCallText.isEchoOfAny(text, echoTexts()) &&
+        speaking && VoiceCallText.isEchoOfAny(text, echoTexts()) &&
             !(VoiceCallText.isStopCommand(text) && VoiceCallText.normalize(text).length <= 3)
     /** Unheard announcement with loop breakers: never in the echo tail
      *  (that hearing is probably our own voice misheard), never more
@@ -830,25 +824,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
             note = "已停。继续说下一件事就行"
             return
         }
-        // Addressed-speech gate: not addressed to DSH = silent. No history
-        // entry, no TTS interruption, no note, no confirmation prompt; a
-        // running task keeps executing undisturbed. Unclear is silent too.
-        val engaged = now - callStartedAt < ENGAGED_MS ||
-            (lastAcceptedAt > 0 && now - lastAcceptedAt < ENGAGED_MS) ||
-            (lastReplyAt > 0 && now - lastReplyAt < ENGAGED_MS)
-        if (engaged && !live.running && !speaking && VoiceCallText.isUnclearHeard(text)) {
-            announceUnheard()
-            return
-        }
-        if (VoiceCallText.intentGate(text, busy = live.running || speaking, engaged = engaged) ==
-            VoiceCallText.Gate.IGNORE) {
-            // Addressed but not understood: say so once, never bounce to
-            // typing. Clear side talk (isUnclearHeard false) stays silent.
-            if (engaged && !live.running && !speaking && VoiceCallText.isUnclearHeard(text)) {
-                announceUnheard()
-            }
-            return
-        }
+        // Recognised text goes straight to the model: no unclear/address scoring gate.
         if (speaking) speaker?.stop()
         if (VoiceCallText.looksSensitive(text)) {
             note = "密码/验证码不要语音输入，请在屏幕上自己填"
