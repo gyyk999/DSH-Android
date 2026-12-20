@@ -6,6 +6,7 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
 import android.util.Log
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -35,7 +36,8 @@ import kotlin.math.sqrt
  * to the local offline model. Local quick commands/barge-in stay in the
  * call controller: partials feed the same handlePartial path.
  */
-class DoubaoVoice(private val context: Context, private val apiKey: String) {
+class DoubaoVoice(private val context: Context, private val apiKey: String,
+    private val extraHotwords: List<String> = emptyList()) {
     interface Callbacks {
         fun onReady()
         fun onLevel(level: Float)
@@ -59,6 +61,10 @@ class DoubaoVoice(private val context: Context, private val apiKey: String) {
     // utterances array on every message; without this each resend was
     // re-appended to pendingFinal, so one sentence grew into repeats.
     private val seenDefinite = mutableListOf<String>()
+    // Hard dedup by utterance slot (start_time when the server sends it):
+    // a definite slot is consumed exactly once, even if the server later
+    // rewrites its text/punctuation or resends the whole array.
+    private val consumedSlots = mutableSetOf<String>()
 
     fun stop() {
         stopped.set(true); finalGen++; pendingFinal = ""
@@ -112,7 +118,7 @@ class DoubaoVoice(private val context: Context, private val apiKey: String) {
         retries++
         // New connection = new utterance stream; stale merge state must
         // not leak into it.
-        finalGen++; pendingFinal = ""; lastPartial = ""; seenDefinite.clear()
+        finalGen++; pendingFinal = ""; lastPartial = ""; seenDefinite.clear(); consumedSlots.clear()
         runCatching { record?.stop() }; runCatching { record?.release() }; record = null
         thread(name = "doubao-reconnect", isDaemon = true) {
             Thread.sleep(1000L * retries)
@@ -122,8 +128,11 @@ class DoubaoVoice(private val context: Context, private val apiKey: String) {
 
     private fun fullRequest(): ByteArray {
         val hotwords = JSONArray()
-        listOf("抖音", "DSH", "评论区", "点赞", "下滑", "上滑", "微信", "哔哩哔哩",
-            "小红书", "续火花", "打开", "关闭", "不用了").forEach {
+        (listOf("抖音", "DSH", "评论区", "点赞", "下滑", "上滑", "微信", "哔哩哔哩",
+            "小红书", "续火花", "打开", "关闭", "不用了", "首页", "消息页", "发现页",
+            "私信", "挂断", "返回", "关注", "收藏", "分享", "搜索", "刷新", "暂停",
+            "播放", "截图", "手电筒", "静音", "锁屏", "通知栏") +
+            extraHotwords.filter { it.length in 2..12 }).distinct().take(80).forEach {
             hotwords.put(JSONObject().put("word", it))
         }
         val contextJson = JSONObject()
@@ -140,7 +149,7 @@ class DoubaoVoice(private val context: Context, private val apiKey: String) {
                 .put("enable_itn", true).put("enable_punc", true)
                 .put("enable_nonstream", true)
                 .put("show_utterances", true)
-                .put("end_window_size", 2000)
+                .put("end_window_size", 800)
                 .put("corpus", JSONObject().put("context", contextJson)))
         return json.toString().toByteArray(Charsets.UTF_8)
     }
@@ -192,20 +201,24 @@ class DoubaoVoice(private val context: Context, private val apiKey: String) {
         val utterances = result.optJSONArray("utterances")
         if (utterances != null && utterances.length() > 0) {
             val definite = mutableListOf<String>()
+            val definiteSlots = mutableListOf<String>()
             var partialText = ""
+            val textCounts = mutableMapOf<String, Int>()
             for (i in 0 until utterances.length()) {
                 val u = utterances.optJSONObject(i) ?: continue
                 val text = u.optString("text").trim()
                 if (text.isEmpty()) continue
-                if (u.optBoolean("definite")) definite += text else partialText = text
+                if (u.optBoolean("definite")) {
+                    definite += text
+                    val start = u.optLong("start_time", -1L)
+                    val occ = textCounts.getOrDefault(text, 0); textCounts[text] = occ + 1
+                    definiteSlots += if (start >= 0) "t$start" else "x$text#$occ"
+                } else partialText = text
             }
-            // Consume only definite fragments not seen before. If the
-            // array is cumulative, seenDefinite is its prefix and only
-            // the suffix is new; if it is a fresh batch, none of it
-            // matches the seen prefix and all of it is new.
-            val fresh = if (definite.size >= seenDefinite.size &&
-                definite.subList(0, seenDefinite.size) == seenDefinite)
-                definite.subList(seenDefinite.size, definite.size) else definite
+            // Consume each definite slot exactly once. Cumulative resends,
+            // punctuation rewrites and array resets all map to slots
+            // already consumed, so one spoken sentence can never replay.
+            val fresh = definite.filterIndexed { idx, _ -> consumedSlots.add(definiteSlots[idx]) }
             seenDefinite.clear(); seenDefinite += definite
             for (text in fresh) {
                 lastPartial = ""
@@ -221,7 +234,7 @@ class DoubaoVoice(private val context: Context, private val apiKey: String) {
                 cb.onPartial(pendingFinal) // realtime display, not fragmented dispatch
                 val gen = ++finalGen
                 thread(name = "doubao-final-merge", isDaemon = true) {
-                    Thread.sleep(900)
+                    Thread.sleep(VoiceCallText.turnMergeWaitMs(pendingFinal))
                     if (!stopped.get() && gen == finalGen && pendingFinal.isNotEmpty()) {
                         val merged = pendingFinal; pendingFinal = ""
                         Log.i(TAG, "final merged len=" + merged.length)
@@ -235,7 +248,7 @@ class DoubaoVoice(private val context: Context, private val apiKey: String) {
                 // if no further definite fragment arrives.
                 val gen = ++finalGen
                 if (pendingFinal.isNotEmpty()) thread(name = "doubao-final-merge", isDaemon = true) {
-                    Thread.sleep(1600)
+                    Thread.sleep(maxOf(900L, VoiceCallText.turnMergeWaitMs(pendingFinal)))
                     if (!stopped.get() && gen == finalGen && pendingFinal.isNotEmpty()) {
                         val merged = pendingFinal; pendingFinal = ""; cb.onFinal(merged)
                     }
@@ -261,11 +274,17 @@ class DoubaoVoice(private val context: Context, private val apiKey: String) {
                 AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
                 maxOf(minBuf * 2, 6400))
             record = rec
-            runCatching {
-                if (AcousticEchoCanceler.isAvailable()) {
-                    AcousticEchoCanceler.create(rec.audioSessionId)?.enabled = true
-                }
-            }
+            val aecOn = runCatching {
+                if (AcousticEchoCanceler.isAvailable())
+                    AcousticEchoCanceler.create(rec.audioSessionId)?.apply { enabled = true }?.enabled == true
+                else false
+            }.getOrDefault(false)
+            val nsOn = runCatching {
+                if (NoiseSuppressor.isAvailable())
+                    NoiseSuppressor.create(rec.audioSessionId)?.apply { enabled = true }?.enabled == true
+                else false
+            }.getOrDefault(false)
+            Log.i(TAG, "aec=$aecOn ns=$nsOn")
             if (rec.state != AudioRecord.STATE_INITIALIZED) {
                 runCatching { rec.release() }
                 if (!stopped.get()) cb.onFatal("豆包识别麦克风启动失败")
@@ -279,6 +298,9 @@ class DoubaoVoice(private val context: Context, private val apiKey: String) {
             val conditioner = VoiceCallText.MicConditioner()
             val buf = ByteArray(3200) // 100 ms: partials land sooner
             var levelTick = 0L
+            var frames = 0
+            var noiseFloor = 0.004
+            var lastSpeechFrameAt = 0L
             while (!stopped.get()) {
                 val n = rec.read(buf, 0, buf.size)
                 if (n <= 0) { if (n < 0) break else continue }
@@ -300,6 +322,22 @@ class DoubaoVoice(private val context: Context, private val apiKey: String) {
                 }
                 val rms = sqrt(sum / (n / 2)) / 32768.0
                 val now = System.currentTimeMillis()
+                frames++
+                if (frames <= 3) continue // mic-open click frames (Rhasspy)
+                // Adaptive soft gate: track the room floor on quiet frames;
+                // sustained below-floor audio is attenuated (not zeroed, so
+                // the server VAD still sees silence timing) instead of being
+                // gain-pumped into the ASR as phantom speech. 400 ms hangover
+                // protects weak tail syllables.
+                if (rms < noiseFloor * 1.5) noiseFloor = noiseFloor * 0.95 + rms * 0.05
+                if (rms > maxOf(0.012, noiseFloor * 3)) lastSpeechFrameAt = now
+                if (now - lastSpeechFrameAt > 400 && rms < maxOf(0.006, noiseFloor * 2)) {
+                    var j = 0
+                    while (j + 1 < n) {
+                        val v = (((buf[j + 1].toInt() shl 8) or (buf[j].toInt() and 0xFF)).toShort().toInt() / 8)
+                        buf[j] = (v and 0xFF).toByte(); buf[j + 1] = ((v shr 8) and 0xFF).toByte(); j += 2
+                    }
+                }
                 if (rms > 0.02) heardSpeechAt = now
                 if (now - levelTick > 100) { levelTick = now; cb.onLevel(rms.toFloat()) }
                 val ok = webSocket.send(frame(0x2, 0x1, seq++, gzip(buf.copyOf(n))))

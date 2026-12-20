@@ -397,10 +397,13 @@ class VoiceCallController private constructor(private val appContext: Context) {
     /** Last utterance the intent gate accepted / last reply heard: the engaged window. */
     private var lastAcceptedAt = 0L
     /** Quick command already fired from a partial; its final must not fire again. */
-    private var fastPartialText = ""
+    // Hard quick-command latch: one spoken command fires exactly once.
+    // Re-armed only when its final is consumed or clearly new speech
+    // arrives -- never by a timer, so ASR resends cannot replay it and
+    // saying it again as a new utterance still works.
+    private var quickLatchText = ""
+    private var quickLatchSteps = 0
     private var fastPartialAt = 0L
-    private var fastFinalSkipText = ""
-    private var fastFinalSkipAt = 0L
     private var lastReplyAt = 0L
     /** Cancel preemption generation: bumped by 不用了/算了/new basic op.
      *  Queued quick steps and the cancelled turn's late reply check it. */
@@ -509,7 +512,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
         vm.ensureCallSession()
         sessionId = vm.id
         active = true; minimized = false; note = null; partial = ""; lastHeard = ""; lastReply = ""
-        announcedApproval = null
+        announcedApproval = null; quickLatchText = ""; quickLatchSteps = 0
         instructedSessions.clear()
         callStartedAt = System.currentTimeMillis(); lastLoudAt = 0L; lastAcceptedAt = 0L; lastReplyAt = 0L
         unheardStreak = 0; fallbackUsed = false; phase = VoiceCallText.CallPhase.LISTENING
@@ -564,7 +567,12 @@ class VoiceCallController private constructor(private val appContext: Context) {
             return
         }
         preparing = "连接豆包云端识别…"
-        val dv = DoubaoVoice(appContext, key)
+        val appNames = runCatching {
+            val pm = appContext.packageManager
+            pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+                .map { it.loadLabel(pm).toString() }.distinct()
+        }.getOrDefault(emptyList())
+        val dv = DoubaoVoice(appContext, key, appNames)
         doubaoSession = dv
         dv.start(object : DoubaoVoice.Callbacks {
             override fun onReady() { scope.launch {
@@ -658,22 +666,35 @@ class VoiceCallController private constructor(private val appContext: Context) {
                                 setOf("再来一下", "再来一次", "重复一下", "再滑一下")) lastQuickSeq
                             else VoiceCallText.quickSequence(partial))
                             ?.takeIf { quickSeqViable(it, partial = true) }
-                        if (quickSeq != null && (VoiceCallText.normalize(partial) != fastPartialText ||
-                                System.currentTimeMillis() - fastPartialAt > 900) &&
-                            !isOwnEcho(partial) &&
+                        if (quickSeq == null && quickLatchText.isNotEmpty() &&
+                            !VoiceCallText.normalize(partial).startsWith(quickLatchText) &&
+                            !quickLatchText.startsWith(VoiceCallText.normalize(partial))) {
+                            quickLatchText = "" // clearly new speech: re-arm
+                        }
+                        // Growing command （打开抖音 -> 打开抖音向下滑）: run
+                        // only the newly added steps, never replay the head.
+                        val grownFromLatch = quickLatchText.isNotEmpty() &&
+                            VoiceCallText.normalize(partial).startsWith(quickLatchText)
+                        val fireSeq = when {
+                            quickSeq == null -> null
+                            grownFromLatch && quickSeq.size > quickLatchSteps ->
+                                quickSeq.drop(quickLatchSteps)
+                            grownFromLatch -> null
+                            else -> quickSeq
+                        }
+                        if (fireSeq != null && !isOwnEcho(partial) &&
                             callLive?.hasPendingRequest != true) {
-                            fastPartialText = VoiceCallText.normalize(partial)
+                            quickLatchText = VoiceCallText.normalize(partial)
+                            quickLatchSteps = quickSeq!!.size
                             fastPartialAt = System.currentTimeMillis()
                             // A new basic op cancels whatever the model was
                             // still doing (e.g. hunting how to close Douyin).
                             if (callLive?.running == true) { cancelGen++; suppressNextReply = true; vm?.stop() }
-                            fastFinalSkipText = fastPartialText
-                            fastFinalSkipAt = System.currentTimeMillis()
                             if (speaking) speaker?.stop()
                             lastHeard = partial; lastAcceptedAt = System.currentTimeMillis(); unheardStreak = 0
                             latency("partial-to-dispatch", fastPartialAt)
                             lastQuickSeq = quickSeq
-                            runSequence(quickSeq)
+                            runSequence(fireSeq)
                         }
                         // 停 heard mid-sentence interrupts at once, without
                         // waiting for the endpoint silence.
@@ -820,7 +841,6 @@ class VoiceCallController private constructor(private val appContext: Context) {
         if (!active) return
         val text = VoiceCallText.correctHeard(raw.trim())
         partial = ""
-        fastPartialText = ""
         if (text.isEmpty()) return
         val now = System.currentTimeMillis()
         if (text == lastUtterance && now - lastUtteranceAt < 1500) return // recogniser double-fire
@@ -859,9 +879,15 @@ class VoiceCallController private constructor(private val appContext: Context) {
             note = "先在屏幕上确认那张卡片，确认完再说话"
             return
         }
-        // Already fired from the partial: the final is the same command.
-        if (VoiceCallText.normalize(text) == fastFinalSkipText &&
-            now - fastFinalSkipAt < 4_000) { fastFinalSkipText = ""; return }
+        // Already fired from the partial: this final is the same spoken
+        // command (equal, or merged with its continuation). Consume it
+        // and re-arm, so saying the command again works at once.
+        val normFinal = VoiceCallText.normalize(text)
+        if (quickLatchText.isNotEmpty() &&
+            (normFinal == quickLatchText || normFinal.startsWith(quickLatchText))) {
+            quickLatchText = ""; return
+        }
+        quickLatchText = ""
         // Instant screen ops that arrived as a final (partial missed):
         // run locally, no model turn, stay in the current app.
         val finalSeq = (if (VoiceCallText.normalize(text) in

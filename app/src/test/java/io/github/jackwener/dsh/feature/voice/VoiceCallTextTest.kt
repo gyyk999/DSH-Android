@@ -367,4 +367,15 @@ class VoiceCallTextTest {
         // Compound known-app op must not be hijacked by dynamic-app matching.
         assertEquals(2, VoiceCallText.quickSequence("打开抖音评论区")!!.size)
     }
+
+    @Test fun turnMergeWaitSemantic() {
+        // Complete short command: dispatch almost at once.
+        assertTrue(VoiceCallText.turnMergeWaitMs("打开抖音") <= 300L)
+        // Mid-thought endings wait for the continuation (long speech).
+        assertTrue(VoiceCallText.turnMergeWaitMs("我想打开那个") >= 1_400L)
+        assertTrue(VoiceCallText.turnMergeWaitMs("先打开抖音然后") >= 1_400L)
+        assertTrue(VoiceCallText.turnMergeWaitMs("打开") >= 1_400L)
+        // Complete long sentence: moderate wait, not the old fixed 900+2000.
+        assertTrue(VoiceCallText.turnMergeWaitMs("帮我查一下最近微波辐射对心脏的影响") in 300L..900L)
+    }
 }

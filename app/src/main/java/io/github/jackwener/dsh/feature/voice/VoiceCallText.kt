@@ -487,10 +487,10 @@ object VoiceCallText {
      */
     /** Software gain for a speech-frame RMS: VOICE_COMMUNICATION capture can
      *  arrive 20-50x quieter than MIC (near-talk AGC/NS), which reads as
-     *  "听不懂" -- the recogniser is starved, not deaf. Target RMS 0.1,
-     *  clamped 1..16; silence frames never raise the gain (no noise pumping). */
+     *  "听不懂" -- the recogniser is starved, not deaf. Target RMS 0.08,
+     *  clamped 1..6 (16x pumped room noise into the ASR); silence frames never raise the gain (no noise pumping). */
     fun gainForRms(rms: Float): Float =
-        if (rms < 0.004f) 1f else (0.10f / rms).coerceIn(1f, 16f)
+        if (rms < 0.004f) 1f else (0.08f / rms).coerceIn(1f, 6f)
 
     /** Adaptive endpoint quiet time: complete short commands end fast,
      *  long/query speech waits longer so mid-sentence pauses survive. */
@@ -504,6 +504,26 @@ object VoiceCallText {
             quickSequence(text) != null -> 180L
             n.length <= 8 -> 280L
             else -> 550L
+        }
+    }
+
+    /** Weak semantic assist for the Doubao merge: the server VAD (800 ms)
+     *  is the sole endpoint judge; this only decides how long to hold a
+     *  definite fragment for a possible continuation. A fragment ending
+     *  mid-thought （然后/因为/我想/打开那个） waits longer so a thinking
+     *  pause does not split one long sentence; a complete fragment goes
+     *  almost at once. New partials always reset the wait. */
+    fun turnMergeWaitMs(text: String): Long {
+        val n = normalize(text)
+        if (n.isEmpty()) return 250L
+        val incomplete = listOf("然后", "因为", "所以", "但是", "我想", "我要", "帮我",
+            "打开那个", "那个", "这个", "就是", "比如", "还有", "另外", "如果", "虽然")
+        return when {
+            isIncompleteCommand(text) -> 1_600L
+            incomplete.any { n.endsWith(it) } -> 1_400L
+            quickSequence(text) != null -> 200L
+            n.length <= 8 -> 300L
+            else -> 600L
         }
     }
 
