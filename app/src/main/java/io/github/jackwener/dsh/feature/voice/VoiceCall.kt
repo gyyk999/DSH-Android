@@ -122,24 +122,6 @@ private class Speaker(
     val queuedTexts: List<String> get() = queuedTextsState
     /** Chunks waiting for the engine to come up. */
     private var waiting: List<String> = emptyList()
-    /**
-     * Everything spoken recently, with time. Echo of our own TTS reaches
-     * the recogniser AFTER playback ends (room tail + ASR endpoint lag);
-     * the old check only looked at the live queue, which stop()/finish
-     * had already cleared, so the tail was heard as a fresh utterance,
-     * sent to the model, and its reply echoed again -- the self-trigger
-     * loop Evan filmed. Recent speech stays on record for echo checks.
-     */
-    private val recent = mutableListOf<Pair<String, Long>>()
-    /** When audio actually stopped (natural finish or cut). */
-    var lastEndedAt = 0L
-        private set
-    fun echoTexts(): List<String> = if (speaking) queuedTextsState else emptyList()
-    fun msSinceSpeechEnd(): Long = when {
-        speaking -> 0L
-        lastEndedAt == 0L -> Long.MAX_VALUE // never spoke: no echo tail
-        else -> System.currentTimeMillis() - lastEndedAt
-    }
 
     private val tts: TextToSpeech = TextToSpeech(context.applicationContext) { status ->
         scope.launch {
@@ -195,14 +177,7 @@ private class Speaker(
     }
 
     private fun finishSpeech() {
-        // Echo memory runs from playback END, not enqueue: a long reply
-        // must not expire from the record while it is still being heard.
-        val endNow = System.currentTimeMillis()
-        for (i in recent.indices) recent[i] = recent[i].first to endNow
-        // Natural end: hold the speaking state briefly instead of flapping
-        // between chunks/announcements, and keep the echo window open
-        // while the room tail is still arriving at the mic.
-        lastEndedAt = System.currentTimeMillis()
+        // Hold speaking state briefly between chunks instead of flapping.
         val gen = generation
         scope.launch {
             delay(SPEAKING_HOLD_MS)
@@ -231,9 +206,6 @@ private class Speaker(
     private fun speakChunks(chunks: List<String>) {
         if (chunks.isEmpty()) return
         stop()
-        val now = System.currentTimeMillis()
-        chunks.forEach { recent += it to now }
-        if (chunks.size > 1) recent += chunks.joinToString("") to now
         queuedTextsState = chunks
         currentText = chunks.first()
         speaking = true
@@ -311,10 +283,6 @@ private class Speaker(
 
     fun stop() {
         generation++
-        if (speaking) {
-            lastEndedAt = System.currentTimeMillis()
-            for (i in recent.indices) recent[i] = recent[i].first to lastEndedAt
-        }
         edgeSession?.stop(); edgeSession = null
         edgeSessions.forEach { it.stop() }; edgeSessions = emptyList()
         edgePlayer?.stop(); edgePlayer = null
@@ -579,11 +547,11 @@ class VoiceCallController private constructor(private val appContext: Context) {
                     fallbackUsed = true
                     engine = "offline"
                     note = reason + "，已切本地离线模型"
-                    speaker?.announce("豆包识别没接上，已切本地识别。")
+                    speaker?.announce(reason + "，已切本地识别。")
                     startOfflineListening()
                 } else {
                     note = reason + "（设置里换识别引擎后重试）"
-                    speaker?.announce("识别没接上，去设置里换个引擎再试。")
+                    speaker?.announce(reason + "，去设置里换个引擎再试。")
                 }
             }
         })
@@ -709,8 +677,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
                 // One phase, minimum dwell (stablePhase): the chip and the
                 // phase line read this, never the raw speaking/running
                 // flags that flap per chunk / per echo turn.
-                val addressedNow = partial.isNotBlank() &&
-                    VoiceCallText.isAddressedOpening(VoiceCallText.normalize(partial))
+                val addressedNow = partial.isNotBlank()
                 val candidate = VoiceCallText.phaseCandidate(
                     preparing != null, live.hasPendingRequest, speaking, live.running,
                     userSpeaking = addressedNow && level >= VoiceCallText.LOUD_LEVEL)
@@ -726,8 +693,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
                 if (note != shownNote) { shownNote = note; shownNoteSince = now }
                 // Side conversation stays silent on the island too: only a
                 // partial that reads as addressed lights the wave / 你说 line.
-                val addressedPartial = if (partial.isNotBlank() &&
-                    VoiceCallText.isAddressedOpening(VoiceCallText.normalize(partial))) partial else ""
+                val addressedPartial = partial
                 val userSpeaking = VoiceCallText.isUserSpeaking(
                     addressedPartial, VoiceCallText.isEchoOfAny(addressedPartial, echoTexts()),
                     speaking, level, if (lastLoudAt == 0L) Long.MAX_VALUE else now - lastLoudAt)

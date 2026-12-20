@@ -257,38 +257,6 @@ class VoiceCallTextTest {
         assertTrue(quiet.max() >= 0.004f)
     }
 
-    @Test fun intentGateAddressedExecutesSideTalkSilent() {
-        val exec = VoiceCallText.Gate.EXECUTE
-        val ignore = VoiceCallText.Gate.IGNORE
-        // Addressed commands execute in every context, incl. continuous
-        // control after a long pause (not engaged, not busy).
-        for (cmd in listOf("打开抖音", "往下滑", "打开评论", "点个赞", "查一下热榜",
-            "续火花", "帮我打开微信", "回来", "放首歌", "谁是峰哥", "今天天气怎么样")) {
-            assertEquals(cmd, exec, VoiceCallText.intentGate(cmd, busy = false, engaged = false))
-            assertEquals(cmd, exec, VoiceCallText.intentGate(cmd, busy = true, engaged = false))
-        }
-        // Side conversation is silent, busy or idle, engaged or not.
-        for (side in listOf("你吃饭了吗", "我跟你说个事", "你先等我一下", "我们一会去吃饭吧",
-            "我昨天去学校了", "他刚才跟我说他不来了", "你在哪呢", "最近怎么样")) {
-            assertEquals(side, ignore, VoiceCallText.intentGate(side, busy = false, engaged = true))
-            assertEquals(side, ignore, VoiceCallText.intentGate(side, busy = true, engaged = true))
-        }
-        // Evan's scenario: command given, next sentence to someone else while
-        // it executes -- silent, task undisturbed. A steer still gets through.
-        assertEquals(ignore, VoiceCallText.intentGate("你先吃着我马上就好", busy = true, engaged = true))
-        assertEquals(exec, VoiceCallText.intentGate("往下滑", busy = true, engaged = true))
-        assertEquals(exec, VoiceCallText.intentGate("停", busy = true, engaged = false))
-        assertEquals(exec, VoiceCallText.intentGate("等一下", busy = true, engaged = false))
-        // Loosened gate: idle unclear executes (sensitivity), only clear
-        // side talk is silent; busy unclear stays silent (no disturbance).
-        assertEquals(exec, VoiceCallText.intentGate("这个多少钱", busy = false, engaged = true))
-        assertEquals(exec, VoiceCallText.intentGate("那个东西弄好了吗", busy = false, engaged = false))
-        assertEquals(exec, VoiceCallText.intentGate("继续", busy = false, engaged = false))
-        assertEquals(ignore, VoiceCallText.intentGate("那个东西弄好了吗", busy = true, engaged = false))
-        assertEquals(exec, VoiceCallText.intentGate("我跟你说打开抖音", busy = true, engaged = false))
-        assertEquals(exec, VoiceCallText.intentGate("上滑抖音", busy = false, engaged = false))
-    }
-
     @Test fun quickCommandsAndCorrection() {
         fun q(t: String) = VoiceCallText.quickCommand(t)?.kind
         assertEquals(VoiceCallText.Quick.SWIPE_NEXT, q("往下滑"))

@@ -54,6 +54,8 @@ class DoubaoVoice(private val context: Context, private val apiKey: String) {
     private var pendingFinal = ""
     @Volatile private var finalGen = 0
     private var heardSpeechAt = 0L
+    private var retries = 0
+    private val history = mutableListOf<String>()
 
     fun stop() {
         stopped.set(true); finalGen++; pendingFinal = ""
@@ -73,7 +75,7 @@ class DoubaoVoice(private val context: Context, private val apiKey: String) {
             .build()
         val client = OkHttpClient.Builder()
             .connectTimeout(8, TimeUnit.SECONDS).readTimeout(0, TimeUnit.SECONDS)
-            .pingInterval(20, TimeUnit.SECONDS).build()
+            .pingInterval(10, TimeUnit.SECONDS).build()
         ws = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 Log.i(TAG, "open code=" + response.code)
@@ -88,13 +90,26 @@ class DoubaoVoice(private val context: Context, private val apiKey: String) {
             }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 if (stopped.get()) return
-                Log.e(TAG, "failure code=" + response?.code + " " + t.message)
-                cb.onFatal("豆包识别连接失败" + (response?.code?.let { "（HTTP $it）" } ?: ""))
+                val detail = listOfNotNull(response?.code?.let { "HTTP $it" }, t.message).joinToString(" ")
+                Log.e(TAG, "failure $detail")
+                if (response?.code !in listOf(401, 403) && retries < 2) reconnect(cb)
+                else cb.onFatal("豆包识别连接失败" + if (detail.isBlank()) "" else "（$detail）")
             }
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                if (!stopped.get()) cb.onFatal("豆包识别已断开（$code）")
+                if (stopped.get()) return
+                if (retries < 2) reconnect(cb)
+                else cb.onFatal("豆包识别已断开（$code" + (if (reason.isBlank()) "" else " $reason") + "）")
             }
         })
+    }
+
+    private fun reconnect(cb: Callbacks) {
+        retries++
+        runCatching { record?.stop() }; runCatching { record?.release() }; record = null
+        thread(name = "doubao-reconnect", isDaemon = true) {
+            Thread.sleep(1000L * retries)
+            if (!stopped.get()) start(cb)
+        }
     }
 
     private fun fullRequest(): ByteArray {
@@ -106,6 +121,7 @@ class DoubaoVoice(private val context: Context, private val apiKey: String) {
         val contextJson = JSONObject()
             .put("hotwords", hotwords)
             .put("context_type", "dialog_ctx")
+            .put("history", JSONArray(history.takeLast(6)))
             .toString()
         val json = JSONObject()
             .put("user", JSONObject().put("uid", "dsh-android"))
@@ -178,11 +194,13 @@ class DoubaoVoice(private val context: Context, private val apiKey: String) {
                         // Merge definite fragments of one long sentence and
                         // wait briefly for continuation before dispatch.
                         pendingFinal = if (pendingFinal.isEmpty()) text else pendingFinal + text
+                        cb.onPartial(pendingFinal) // realtime display, not fragmented dispatch
                         val gen = ++finalGen
                         thread(name = "doubao-final-merge", isDaemon = true) {
                             Thread.sleep(900)
                             if (!stopped.get() && gen == finalGen && pendingFinal.isNotEmpty()) {
                                 val merged = pendingFinal; pendingFinal = ""
+                                history += merged; if (history.size > 12) history.removeAt(0)
                                 Log.i(TAG, "final merged len=" + merged.length)
                                 cb.onFinal(merged)
                             }
@@ -196,7 +214,7 @@ class DoubaoVoice(private val context: Context, private val apiKey: String) {
                     if (pendingFinal.isNotEmpty()) thread(name = "doubao-final-merge", isDaemon = true) {
                         Thread.sleep(1600)
                         if (!stopped.get() && gen == finalGen && pendingFinal.isNotEmpty()) {
-                            val merged = pendingFinal; pendingFinal = ""; cb.onFinal(merged)
+                            val merged = pendingFinal; pendingFinal = ""; history += merged; cb.onFinal(merged)
                         }
                     }
                     cb.onPartial(if (pendingFinal.isEmpty()) text else pendingFinal + text)
