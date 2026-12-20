@@ -282,8 +282,7 @@ private fun GeneralSection(vm: SettingsViewModel) {
         var showDoubaoKey by remember { mutableStateOf(false) }
         var doubaoKeyTick by remember { mutableStateOf(0) }
         val hasDoubaoKey = remember(doubaoKeyTick) {
-            !context.getSharedPreferences("voice_call", android.content.Context.MODE_PRIVATE)
-                .getString("doubao_api_key", "").isNullOrBlank()
+            io.github.jackwener.dsh.feature.voice.VoiceCallController.get(context).hasDoubaoKey
         }
         SettingsRow("豆包语音识别 API Key",
             if (hasDoubaoKey) "已填写" else "未填写，火山引擎开通后粘贴",
@@ -293,8 +292,7 @@ private fun GeneralSection(vm: SettingsViewModel) {
             })
         if (showDoubaoKey) {
             val savedKey = remember(doubaoKeyTick) {
-                context.getSharedPreferences("voice_call", android.content.Context.MODE_PRIVATE)
-                    .getString("doubao_api_key", "") ?: ""
+                io.github.jackwener.dsh.feature.voice.VoiceCallController.get(context).doubaoKey()
             }
             var keyText by remember { mutableStateOf("") }
             var dialogTesting by remember { mutableStateOf(false) }

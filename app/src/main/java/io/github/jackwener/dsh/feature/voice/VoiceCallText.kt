@@ -651,7 +651,10 @@ object VoiceCallText {
      * the model. Null = not a quick command.
      */
     fun quickCommand(text: String): QuickCommand? {
-        var n = normalize(correctHeard(text))
+        // Negation guard: 不要下滑 / 我不想看评论 must never execute.
+        val raw = normalize(correctHeard(text))
+        if (listOf("不要", "不想", "别", "不用", "没想", "不许").any { raw.contains(it) }) return null
+        var n = raw
         // Filler / framing around a short op must not push it to the model:
         // "嗯那个往下滑一下吧" is still just 下滑. Strip repeatedly.
         var stripped = true

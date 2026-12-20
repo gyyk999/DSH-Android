@@ -56,6 +56,7 @@ class DoubaoVoice(private val context: Context, private val apiKey: String,
     @Volatile private var finalGen = 0
     private var heardSpeechAt = 0L
     private var retries = 0
+    private var totalReconnects = 0
     private val reconnecting = AtomicBoolean(false)
     // Definite utterances already consumed. The server resends the whole
     // utterances array on every message; without this each resend was
@@ -102,23 +103,26 @@ class DoubaoVoice(private val context: Context, private val apiKey: String,
                 if (stopped.get()) return
                 val detail = listOfNotNull(response?.code?.let { "HTTP $it" }, t.message).joinToString(" ")
                 Log.e(TAG, "failure $detail")
-                if (response?.code !in listOf(401, 403) && retries < 2) reconnect(cb)
-                else cb.onFatal("豆包识别连接失败" + if (detail.isBlank()) "" else "（$detail）")
+                if (response?.code !in listOf(401, 403) && retries < 2 && totalReconnects < 6) reconnect(cb)
+                else { stop(); cb.onFatal("豆包识别连接失败" + if (detail.isBlank()) "" else "（$detail）") }
             }
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 if (stopped.get()) return
-                if (retries < 2) reconnect(cb)
-                else cb.onFatal("豆包识别已断开（$code" + (if (reason.isBlank()) "" else " $reason") + "）")
+                if (retries < 2 && totalReconnects < 6) reconnect(cb)
+                else { stop(); cb.onFatal("豆包识别已断开（$code" + (if (reason.isBlank()) "" else " $reason") + "）") }
             }
         })
     }
 
     private fun reconnect(cb: Callbacks) {
         if (!reconnecting.compareAndSet(false, true)) return // onFailure+onClosed can both fire
-        retries++
+        retries++; totalReconnects++
+        runCatching { ws?.cancel() }; ws = null
+        // Flush a half-finished sentence instead of silently dropping it.
+        if (pendingFinal.isNotEmpty()) { val m = pendingFinal; cb.onFinal(m) }
         // New connection = new utterance stream; stale merge state must
         // not leak into it.
-        finalGen++; pendingFinal = ""; lastPartial = ""; seenDefinite.clear(); consumedSlots.clear()
+        finalGen++; pendingFinal = ""; lastPartial = ""; seenDefinite.clear(); consumedSlots.clear(); consumedSlots.clear()
         runCatching { record?.stop() }; runCatching { record?.release() }; record = null
         thread(name = "doubao-reconnect", isDaemon = true) {
             Thread.sleep(1000L * retries)
@@ -186,7 +190,7 @@ class DoubaoVoice(private val context: Context, private val apiKey: String,
             if (data.size >= offset + 8) {
                 val code = ByteBuffer.wrap(data, offset, 4).order(ByteOrder.BIG_ENDIAN).int
                 Log.e(TAG, "server error code=$code")
-                if (!stopped.get()) cb.onFatal("豆包识别出错（$code）")
+                if (!stopped.get()) { stop(); cb.onFatal("豆包识别出错（$code）") }
             }
             return
         }
@@ -287,12 +291,12 @@ class DoubaoVoice(private val context: Context, private val apiKey: String,
             Log.i(TAG, "aec=$aecOn ns=$nsOn")
             if (rec.state != AudioRecord.STATE_INITIALIZED) {
                 runCatching { rec.release() }
-                if (!stopped.get()) cb.onFatal("豆包识别麦克风启动失败")
+                if (!stopped.get()) { stop(); cb.onFatal("豆包识别麦克风启动失败") }
                 return@thread
             }
             runCatching { rec.startRecording() }.onFailure {
                 runCatching { rec.release() }
-                if (!stopped.get()) cb.onFatal("豆包识别麦克风启动失败")
+                if (!stopped.get()) { stop(); cb.onFatal("豆包识别麦克风启动失败") }
                 return@thread
             }
             val conditioner = VoiceCallText.MicConditioner()
@@ -303,7 +307,7 @@ class DoubaoVoice(private val context: Context, private val apiKey: String,
             var lastSpeechFrameAt = 0L
             while (!stopped.get()) {
                 val n = rec.read(buf, 0, buf.size)
-                if (n <= 0) { if (n < 0) break else continue }
+                if (n <= 0) { if (n < 0) { if (!stopped.get()) { stop(); cb.onFatal("豆包识别麦克风读取失败") }; break } else continue }
                 var sum = 0.0
                 var i = 0
                 while (i + 1 < n) {
@@ -341,7 +345,7 @@ class DoubaoVoice(private val context: Context, private val apiKey: String,
                 if (rms > 0.02) heardSpeechAt = now
                 if (now - levelTick > 100) { levelTick = now; cb.onLevel(rms.toFloat()) }
                 val ok = webSocket.send(frame(0x2, 0x1, seq++, gzip(buf.copyOf(n))))
-                if (!ok) break
+                if (!ok) { if (!stopped.get()) { stop(); cb.onFatal("豆包识别连接已断开") }; break }
             }
             runCatching { rec.stop() }; runCatching { rec.release() }
         }

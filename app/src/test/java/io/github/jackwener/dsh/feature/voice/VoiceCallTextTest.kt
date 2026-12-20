@@ -339,7 +339,7 @@ class VoiceCallTextTest {
         assertTrue(VoiceCallText.gainForRms(0.01f) > 4f)
         assertEquals(1f, VoiceCallText.gainForRms(0.001f))
         // Endpoint tiers: command fast, long speech patient.
-        assertEquals(160L, VoiceCallText.endpointQuietMs("往下滑"))
+        assertEquals(180L, VoiceCallText.endpointQuietMs("往下滑"))
         assertTrue(VoiceCallText.endpointQuietMs("帮我查一下最近微波辐射对心脏影响的文献") >= 550L)
         // Backchannel never barges in.
         assertFalse(VoiceCallText.isBargeInPartial("好的", listOf("正在朗读回复")))
@@ -366,6 +366,12 @@ class VoiceCallTextTest {
         assertEquals(null, q("输入密码1234"))
         // Compound known-app op must not be hijacked by dynamic-app matching.
         assertEquals(2, VoiceCallText.quickSequence("打开抖音评论区")!!.size)
+    }
+
+    @Test fun negationNeverQuick() {
+        assertEquals(null, VoiceCallText.quickCommand("不要下滑"))
+        assertEquals(null, VoiceCallText.quickCommand("我不想看评论"))
+        assertEquals(null, VoiceCallText.quickSequence("别打开抖音"))
     }
 
     @Test fun turnMergeWaitSemantic() {

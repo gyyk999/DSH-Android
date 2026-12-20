@@ -373,14 +373,29 @@ class VoiceCallController private constructor(private val appContext: Context) {
     private var fallbackUsed = false
     var doubaoKeyTick by mutableStateOf(0)
         private set
+    /** Doubao key in encrypted SecretStore; legacy plaintext prefs value
+     *  is migrated on first read and then deleted. */
+    fun doubaoKey(): String {
+        val store = io.github.jackwener.dsh.core.data.SecretStore(appContext)
+        store.read("doubao")?.takeIf { it.isNotBlank() }?.let { return it }
+        val legacy = appContext.getSharedPreferences("voice_call", Context.MODE_PRIVATE)
+            .getString("doubao_api_key", "") ?: ""
+        if (legacy.isNotBlank()) {
+            runCatching { store.write("doubao", legacy) }
+            appContext.getSharedPreferences("voice_call", Context.MODE_PRIVATE)
+                .edit().remove("doubao_api_key").apply()
+        }
+        return legacy
+    }
     val hasDoubaoKey: Boolean get() {
         doubaoKeyTick
-        return !appContext.getSharedPreferences("voice_call", Context.MODE_PRIVATE)
-            .getString("doubao_api_key", "").isNullOrBlank()
+        return doubaoKey().isNotBlank()
     }
     fun setDoubaoKey(key: String) {
+        val store = io.github.jackwener.dsh.core.data.SecretStore(appContext)
+        if (key.isBlank()) store.clear("doubao") else store.write("doubao", key.trim())
         appContext.getSharedPreferences("voice_call", Context.MODE_PRIVATE)
-            .edit().putString("doubao_api_key", key.trim()).apply()
+            .edit().remove("doubao_api_key").apply()
         doubaoKeyTick++
         note = if (key.isBlank()) "豆包 API Key 已清除" else "豆包 API Key 已保存"
         if (active && engine == "doubao") { stopListening(); startListening() }
@@ -423,12 +438,17 @@ class VoiceCallController private constructor(private val appContext: Context) {
     private var phaseCandidate: VoiceCallText.CallPhase? = null
     private var phaseCandidateTicks = 0
     private fun echoTexts(): List<String> = speaker?.echoTexts().orEmpty()
-    /** Speaking now, or the room/ASR tail of our own voice is still arriving. */
-    private fun inEchoTail(): Boolean = speaking
+    private var lastSpeakingAt = 0L
+    private var lastEchoTexts: List<String> = emptyList()
+    /** Speaking now, or within 1.5 s after: the ASR final of our own
+     *  short announcement ("好"/"已打开") lands after playback ends and
+     *  must still be judged as echo, not a new command. */
+    private fun inEchoTail(): Boolean =
+        speaking || (lastSpeakingAt > 0 && System.currentTimeMillis() - lastSpeakingAt < 1_500)
     /** True when [text] is our own TTS heard back. A short stop word the
      *  user shouts over the reply is never treated as echo. */
     private fun isOwnEcho(text: String): Boolean =
-        speaking && VoiceCallText.isEchoOfAny(text, echoTexts()) &&
+        inEchoTail() && VoiceCallText.isEchoOfAny(text, echoTexts().ifEmpty { lastEchoTexts }) &&
             !(VoiceCallText.isStopCommand(text) && VoiceCallText.normalize(text).length <= 3)
     /** Unheard announcement with loop breakers: never in the echo tail
      *  (that hearing is probably our own voice misheard), never more
@@ -513,6 +533,13 @@ class VoiceCallController private constructor(private val appContext: Context) {
         sessionId = vm.id
         active = true; minimized = false; note = null; partial = ""; lastHeard = ""; lastReply = ""
         announcedApproval = null; quickLatchText = ""; quickLatchSteps = 0
+        // Full per-call reset: nothing from the last call may leak in.
+        suppressNextReply = false; lastUtterance = ""; lastUtteranceAt = 0L
+        lastQuickSeq = null; lastStopAt = 0L; lastUnheardAt = 0L; unheardStreak = 0
+        mouthError = null; pendingRecordLabel = null; pendingRecordCount = 0
+        pendingRecordJob?.cancel(); pendingRecordJob = null
+        flashOn = false; cachedSnapshot = null; cachedPkg = null; cachedAt = 0L
+        lastSpeakingAt = 0L; lastEchoTexts = emptyList()
         instructedSessions.clear()
         callStartedAt = System.currentTimeMillis(); lastLoudAt = 0L; lastAcceptedAt = 0L; lastReplyAt = 0L
         unheardStreak = 0; fallbackUsed = false; phase = VoiceCallText.CallPhase.LISTENING
@@ -558,8 +585,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
     }
 
     private fun startDoubaoListening() {
-        val key = appContext.getSharedPreferences("voice_call", Context.MODE_PRIVATE)
-            .getString("doubao_api_key", "") ?: ""
+        val key = doubaoKey()
         if (key.isBlank()) {
             note = "还没填豆包 API Key（设置里填），已切本地离线模型"
             engine = "offline"
@@ -595,6 +621,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
             }
             override fun onFatal(reason: String) { scope.launch {
                 if (!active || doubaoSession !== dv) return@launch
+                dv.stop() // never leave mic+socket alive beside the fallback
                 doubaoSession = null
                 if (!fallbackUsed) {
                     fallbackUsed = true
@@ -748,6 +775,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
                 // One phase, minimum dwell (stablePhase): the chip and the
                 // phase line read this, never the raw speaking/running
                 // flags that flap per chunk / per echo turn.
+                if (speaking) { lastSpeakingAt = now; lastEchoTexts = echoTexts() }
                 val addressedNow = partial.isNotBlank()
                 val candidate = VoiceCallText.phaseCandidate(
                     preparing != null, live.hasPendingRequest, speaking, live.running,
