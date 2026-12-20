@@ -235,7 +235,7 @@ private class Speaker(
                     for (q in queues) {
                         while (true) { val chunk = q.take() ?: break; if (gen == generation) player.offer(chunk) }
                     }
-                    player.markFinished(); player.finishAndAwait(35_000)
+                    player.markFinished(); while (gen == generation && !player.finishAndAwait(35_000)) { /* long original reply: keep speaking state until playback really ends */ }
                 }
                 jobs.forEach { it.await() }
                 if (gen == generation) finishSpeech()
@@ -387,6 +387,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
     }
     private var jobs = mutableListOf<Job>()
     private var baselineSeq = Long.MAX_VALUE
+    private val seenLocalSeq = mutableSetOf<Long>()
     private var announcedApproval: String? = null
     private val instructedSessions = mutableSetOf<String>()
     private var lastUtteranceAt = 0L
@@ -474,6 +475,8 @@ class VoiceCallController private constructor(private val appContext: Context) {
         unheardStreak = 0; fallbackUsed = false; phase = VoiceCallText.CallPhase.LISTENING
         phaseSince = callStartedAt; phaseCandidate = null; phaseCandidateTicks = 0
         baselineSeq = vm.live.value.events.maxOfOrNull { it.seq } ?: 0L
+        seenLocalSeq.clear()
+        seenLocalSeq += vm.live.value.events.filter { it.seq < 0 }.map { it.seq }
         speaker = Speaker(appContext, scope, mouth = { mouth }, onMouthError = { reason ->
             mouthError = reason
             note = reason + "（设置里可切系统语音）"
@@ -524,26 +527,26 @@ class VoiceCallController private constructor(private val appContext: Context) {
         val dv = DoubaoVoice(appContext, key)
         doubaoSession = dv
         dv.start(object : DoubaoVoice.Callbacks {
-            override fun onReady() {
-                if (!active || doubaoSession !== dv) return
+            override fun onReady() { scope.launch {
+                if (!active || doubaoSession !== dv) return@launch
                 preparing = null; note = "豆包云端识别已连接"
-            }
-            override fun onLevel(level: Float) {
-                if (!active || doubaoSession !== dv) return
+            } }
+            override fun onLevel(level: Float) { scope.launch {
+                if (!active || doubaoSession !== dv) return@launch
                 this@VoiceCallController.level = level
                 if (level >= VoiceCallText.LOUD_LEVEL) lastLoudAt = System.currentTimeMillis()
-            }
+            } }
             override fun onPartial(text: String) {
-                if (active && doubaoSession === dv) handlePartial(text)
+                scope.launch { if (active && doubaoSession === dv) handlePartial(text) }
             }
             override fun onFinal(text: String) {
-                if (active && doubaoSession === dv) onUtterance(text)
+                scope.launch { if (active && doubaoSession === dv) onUtterance(text) }
             }
             override fun onUnheard() {
-                if (active && doubaoSession === dv) this@VoiceCallController.onUnheard()
+                scope.launch { if (active && doubaoSession === dv) this@VoiceCallController.onUnheard() }
             }
-            override fun onFatal(reason: String) {
-                if (!active || doubaoSession !== dv) return
+            override fun onFatal(reason: String) { scope.launch {
+                if (!active || doubaoSession !== dv) return@launch
                 doubaoSession = null
                 if (!fallbackUsed) {
                     fallbackUsed = true
@@ -555,7 +558,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
                     note = reason + "（设置里换识别引擎后重试）"
                     speaker?.announce(reason + "，去设置里换个引擎再试。")
                 }
-            }
+            } }
         })
     }
 
@@ -735,8 +738,13 @@ class VoiceCallController private constructor(private val appContext: Context) {
                 if (!active) return@collect
                 callLive = live
                 for (e in live.events) {
-                    if (e.seq <= baselineSeq) continue
-                    baselineSeq = maxOf(baselineSeq, e.seq)
+                    // Local app/error events carry negative seq; the
+                    // positive baseline must not swallow them.
+                    if (e.seq < 0) { if (!seenLocalSeq.add(e.seq)) continue }
+                    else {
+                        if (e.seq <= baselineSeq) continue
+                        baselineSeq = maxOf(baselineSeq, e.seq)
+                    }
                     when (e.type) {
                         // A new user turn -- typed in the composer or spoken -- ends
                         // whatever the previous reply was still saying. This is the

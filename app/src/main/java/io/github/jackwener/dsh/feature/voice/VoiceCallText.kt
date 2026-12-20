@@ -689,6 +689,14 @@ object VoiceCallText {
      */
     fun quickSequence(text: String): List<QuickCommand>? {
         quickCommand(text)?.let { return listOf(it) }
+        // Merged definite fragments: "打开抖音。向下滑。打开消息。" is
+        // three local ops, not a model turn. Only when every segment is
+        // a whole quick command; any other segment goes to the model.
+        val segments = text.split(Regex("[。！？；;，,、]+")).map { it.trim() }.filter { it.isNotEmpty() }
+        if (segments.size > 1) {
+            val seqs = segments.map { quickCommand(it) }
+            if (seqs.all { it != null }) return seqs.filterNotNull()
+        }
         val n = normalize(correctHeard(text))
             .removePrefix("帮我").removePrefix("请你").removePrefix("请")
         for ((app, _) in QUICK_APPS) {

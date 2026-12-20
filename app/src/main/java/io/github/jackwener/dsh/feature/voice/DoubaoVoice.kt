@@ -49,13 +49,16 @@ class DoubaoVoice(private val context: Context, private val apiKey: String) {
     @Volatile private var ws: WebSocket? = null
     @Volatile private var record: AudioRecord? = null
     private var seq = 1
-    private var lastDefinite = ""
     private var lastPartial = ""
     private var pendingFinal = ""
     @Volatile private var finalGen = 0
     private var heardSpeechAt = 0L
     private var retries = 0
-    private val history = mutableListOf<String>()
+    private val reconnecting = AtomicBoolean(false)
+    // Definite utterances already consumed. The server resends the whole
+    // utterances array on every message; without this each resend was
+    // re-appended to pendingFinal, so one sentence grew into repeats.
+    private val seenDefinite = mutableListOf<String>()
 
     fun stop() {
         stopped.set(true); finalGen++; pendingFinal = ""
@@ -79,6 +82,7 @@ class DoubaoVoice(private val context: Context, private val apiKey: String) {
         ws = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 Log.i(TAG, "open code=" + response.code)
+                retries = 0; reconnecting.set(false); seq = 1
                 webSocket.send(frame(0x1, 0x1, seq++, gzip(fullRequest())))
                 cb.onReady()
                 startMic(webSocket, cb)
@@ -104,7 +108,11 @@ class DoubaoVoice(private val context: Context, private val apiKey: String) {
     }
 
     private fun reconnect(cb: Callbacks) {
+        if (!reconnecting.compareAndSet(false, true)) return // onFailure+onClosed can both fire
         retries++
+        // New connection = new utterance stream; stale merge state must
+        // not leak into it.
+        finalGen++; pendingFinal = ""; lastPartial = ""; seenDefinite.clear()
         runCatching { record?.stop() }; runCatching { record?.release() }; record = null
         thread(name = "doubao-reconnect", isDaemon = true) {
             Thread.sleep(1000L * retries)
@@ -121,7 +129,6 @@ class DoubaoVoice(private val context: Context, private val apiKey: String) {
         val contextJson = JSONObject()
             .put("hotwords", hotwords)
             .put("context_type", "dialog_ctx")
-            .put("history", JSONArray(history.takeLast(6)))
             .toString()
         val json = JSONObject()
             .put("user", JSONObject().put("uid", "dsh-android"))
@@ -184,41 +191,60 @@ class DoubaoVoice(private val context: Context, private val apiKey: String) {
         val result = json.optJSONObject("result") ?: return
         val utterances = result.optJSONArray("utterances")
         if (utterances != null && utterances.length() > 0) {
+            val definite = mutableListOf<String>()
+            var partialText = ""
             for (i in 0 until utterances.length()) {
                 val u = utterances.optJSONObject(i) ?: continue
                 val text = u.optString("text").trim()
                 if (text.isEmpty()) continue
-                if (u.optBoolean("definite")) {
-                    if (text != lastDefinite) {
-                        lastDefinite = text; lastPartial = ""
-                        // Merge definite fragments of one long sentence and
-                        // wait briefly for continuation before dispatch.
-                        pendingFinal = if (pendingFinal.isEmpty()) text else pendingFinal + text
-                        cb.onPartial(pendingFinal) // realtime display, not fragmented dispatch
-                        val gen = ++finalGen
-                        thread(name = "doubao-final-merge", isDaemon = true) {
-                            Thread.sleep(900)
-                            if (!stopped.get() && gen == finalGen && pendingFinal.isNotEmpty()) {
-                                val merged = pendingFinal; pendingFinal = ""
-                                history += merged; if (history.size > 12) history.removeAt(0)
-                                Log.i(TAG, "final merged len=" + merged.length)
-                                cb.onFinal(merged)
-                            }
-                        }
-                    }
-                } else if (text != lastPartial) {
-                    lastPartial = text
-                    // User is still speaking: hold pending final, flush later
-                    // if no further definite fragment arrives.
-                    val gen = ++finalGen
-                    if (pendingFinal.isNotEmpty()) thread(name = "doubao-final-merge", isDaemon = true) {
-                        Thread.sleep(1600)
-                        if (!stopped.get() && gen == finalGen && pendingFinal.isNotEmpty()) {
-                            val merged = pendingFinal; pendingFinal = ""; history += merged; cb.onFinal(merged)
-                        }
-                    }
-                    cb.onPartial(if (pendingFinal.isEmpty()) text else pendingFinal + text)
+                if (u.optBoolean("definite")) definite += text else partialText = text
+            }
+            // Consume only definite fragments not seen before. If the
+            // array is cumulative, seenDefinite is its prefix and only
+            // the suffix is new; if it is a fresh batch, none of it
+            // matches the seen prefix and all of it is new.
+            val fresh = if (definite.size >= seenDefinite.size &&
+                definite.subList(0, seenDefinite.size) == seenDefinite)
+                definite.subList(seenDefinite.size, definite.size) else definite
+            seenDefinite.clear(); seenDefinite += definite
+            for (text in fresh) {
+                lastPartial = ""
+                // Merge definite fragments of one long sentence and wait
+                // briefly for continuation before dispatch. A fragment
+                // that already contains the pending text replaces it
+                // instead of being appended again.
+                pendingFinal = when {
+                    pendingFinal.isEmpty() || text.startsWith(pendingFinal) -> text
+                    pendingFinal.endsWith(text) -> pendingFinal
+                    else -> pendingFinal + text
                 }
+                cb.onPartial(pendingFinal) // realtime display, not fragmented dispatch
+                val gen = ++finalGen
+                thread(name = "doubao-final-merge", isDaemon = true) {
+                    Thread.sleep(900)
+                    if (!stopped.get() && gen == finalGen && pendingFinal.isNotEmpty()) {
+                        val merged = pendingFinal; pendingFinal = ""
+                        Log.i(TAG, "final merged len=" + merged.length)
+                        cb.onFinal(merged)
+                    }
+                }
+            }
+            if (fresh.isEmpty() && partialText.isNotEmpty() && partialText != lastPartial) {
+                lastPartial = partialText
+                // User is still speaking: hold pending final, flush later
+                // if no further definite fragment arrives.
+                val gen = ++finalGen
+                if (pendingFinal.isNotEmpty()) thread(name = "doubao-final-merge", isDaemon = true) {
+                    Thread.sleep(1600)
+                    if (!stopped.get() && gen == finalGen && pendingFinal.isNotEmpty()) {
+                        val merged = pendingFinal; pendingFinal = ""; cb.onFinal(merged)
+                    }
+                }
+                cb.onPartial(when {
+                    pendingFinal.isEmpty() || partialText.startsWith(pendingFinal) -> partialText
+                    pendingFinal.endsWith(partialText) -> pendingFinal
+                    else -> pendingFinal + partialText
+                })
             }
         } else {
             val text = result.optString("text").trim()
@@ -240,7 +266,16 @@ class DoubaoVoice(private val context: Context, private val apiKey: String) {
                     AcousticEchoCanceler.create(rec.audioSessionId)?.enabled = true
                 }
             }
-            rec.startRecording()
+            if (rec.state != AudioRecord.STATE_INITIALIZED) {
+                runCatching { rec.release() }
+                if (!stopped.get()) cb.onFatal("豆包识别麦克风启动失败")
+                return@thread
+            }
+            runCatching { rec.startRecording() }.onFailure {
+                runCatching { rec.release() }
+                if (!stopped.get()) cb.onFatal("豆包识别麦克风启动失败")
+                return@thread
+            }
             val conditioner = VoiceCallText.MicConditioner()
             val buf = ByteArray(3200) // 100 ms: partials land sooner
             var levelTick = 0L

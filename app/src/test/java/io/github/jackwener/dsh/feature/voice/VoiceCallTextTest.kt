@@ -325,6 +325,9 @@ class VoiceCallTextTest {
         assertEquals(VoiceCallText.Quick.LIKE,
             VoiceCallText.quickSequence("给我点个赞吧")!![0].kind)
         assertEquals(null, VoiceCallText.quickSequence("查一下抖音评论区热榜"))
+        // Merged definite fragments stay local, never a repeated model turn.
+        assertEquals(3, VoiceCallText.quickSequence("打开抖音。向下滑。打开消息。")!!.size)
+        assertEquals(null, VoiceCallText.quickSequence("打开抖音。查一下热榜。"))
         // No brief tier: every sentence is read.
         assertEquals("已打开抖音。抖音已在屏幕上成功启动。若遇到登录提示可处理。", VoiceCallText.spokenReply(
             "已打开抖音。抖音已在屏幕上成功启动。若遇到登录提示可处理。"))
