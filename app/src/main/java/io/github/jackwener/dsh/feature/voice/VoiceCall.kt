@@ -495,6 +495,17 @@ class VoiceCallController private constructor(private val appContext: Context) {
             .map { it.activityInfo.packageName }.distinct()
         return hits.singleOrNull()
     }
+    private var cachedLauncherPkg: String? = null
+    private fun launcherPackage(): String? {
+        cachedLauncherPkg?.let { return it }
+        val resolved = runCatching {
+            appContext.packageManager.resolveActivity(
+                Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)
+                ?.activityInfo?.packageName
+        }.getOrNull()
+        cachedLauncherPkg = resolved
+        return resolved
+    }
     private fun quickSeqViable(seq: List<VoiceCallText.QuickCommand>, partial: Boolean): Boolean =
         seq.all { step ->
             when (step.kind) {
@@ -693,9 +704,6 @@ class VoiceCallController private constructor(private val appContext: Context) {
                         // moves the moment it is recognised. Echo of our own
                         // TTS and a pending approval card block it; side talk
                         // never matches a whole-utterance quick command.
-                        if (VoiceCallText.isHangupCommand(partial) && !isOwnEcho(partial)) {
-                            recordQuickMerged("已挂断"); flushQuickRecord(); end(); return
-                        }
                         val quickSeq = (if (VoiceCallText.normalize(partial) in
                                 setOf("再来一下", "再来一次", "重复一下", "再滑一下")) lastQuickSeq
                             else VoiceCallText.quickSequence(partial))
@@ -716,7 +724,13 @@ class VoiceCallController private constructor(private val appContext: Context) {
                             grownFromLatch -> null
                             else -> quickSeq
                         }
-                        if (fireSeq != null && !isOwnEcho(partial) &&
+                        // Interrupting/irreversible steps （停止/挂断/关闭/
+                        // 回桌面/返回…) never fire on a partial fragment:
+                        // video speech produces exactly those fragments.
+                        // They run on the final whole utterance instead.
+                        val partialSafe = fireSeq?.none {
+                            VoiceCallText.needsFinalConfirmation(it.kind) } == true
+                        if (fireSeq != null && partialSafe && !isOwnEcho(partial) &&
                             callLive?.hasPendingRequest != true) {
                             quickLatchText = VoiceCallText.normalize(partial)
                             quickLatchSteps = quickSeq!!.size
@@ -730,9 +744,12 @@ class VoiceCallController private constructor(private val appContext: Context) {
                             lastQuickSeq = quickSeq
                             runSequence(fireSeq)
                         }
-                        // 停 heard mid-sentence interrupts at once, without
-                        // waiting for the endpoint silence.
-                        if (VoiceCallText.isStopCommand(VoiceCallText.correctHeard(t))) onUtterance(t)
+                        // 停 heard mid-sentence silences the reply at once;
+                        // cancelling the task itself waits for the final
+                        // whole utterance (video lines say 等等/算了 too).
+                        if (VoiceCallText.isStopCommand(VoiceCallText.correctHeard(t))) {
+                            if (speaking) speaker?.stop()
+                        }
                         // Any real speech over the reply stops the reply NOW, not at
                         // the endpoint: asking the next question must not compete
                         // with the previous answer still being read.
@@ -935,6 +952,18 @@ class VoiceCallController private constructor(private val appContext: Context) {
                 lastHeard = text; lastAcceptedAt = now; unheardStreak = 0
                 return
             }
+        }
+        // Ambient long sentence (video line / room talk) while a video
+        // app is in front and Evan has not just given a command: drop
+        // silently instead of starting a model turn that can wander
+        // back to DSH. Narrow by construction (see isAmbientLongSentence):
+        // short speech and anything with a verb/question marker passes.
+        val fgPkg = DshAccessibilityService.foregroundPackage.value
+        if (fgPkg in setOf("com.ss.android.ugc.aweme", "tv.danmaku.bili", "com.xingin.xhs") &&
+            (lastAcceptedAt == 0L || now - lastAcceptedAt > 8_000) &&
+            VoiceCallText.isAmbientLongSentence(text)) {
+            Log.i("VoiceLatency", "ambient-drop len=" + VoiceCallText.normalize(text).length)
+            return
         }
         lastHeard = text
         note = null
@@ -1278,6 +1307,16 @@ class VoiceCallController private constructor(private val appContext: Context) {
                         quickJobs += scope.launch(Dispatchers.IO) { svc.tap(w * 0.5f, h * 0.45f, 40) }; true
                     } else false
                     VoiceCallText.Quick.TAB -> tapNode(VoiceCallText.Quick.TAB, quick.appName)
+                    // 主页/第一页 by context: on the launcher it is the
+                    // first home screen (HOME); inside an app it is that
+                    // app's 首页 tab; no tab node -> BACK, never HOME.
+                    VoiceCallText.Quick.MAIN_PAGE ->
+                        if (fg == null || fg == launcherPackage()) {
+                            svc.performGlobalAction(
+                                android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME)
+                        } else if (tapNode(VoiceCallText.Quick.TAB, "首页")) true
+                        else svc.performGlobalAction(
+                            android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
                     VoiceCallText.Quick.LOCK ->
                         svc.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN)
                     VoiceCallText.Quick.NOTIFICATIONS ->

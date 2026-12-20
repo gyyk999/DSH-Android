@@ -411,4 +411,71 @@ class VoiceCallTextTest {
         // No follow control on this page: null, never a guessed coordinate.
         assertEquals(null, VoiceCallText.quickNodeIndex(els, VoiceCallText.Quick.FOLLOW, "", w, h))
     }
+
+    @Test fun verbTargetNaturalPhrasings() {
+        fun q(t: String) = VoiceCallText.quickCommand(t)?.kind
+        fun seq(t: String) = VoiceCallText.quickSequence(t)
+        // Previously model-bound natural phrasings now hit locally.
+        assertEquals(VoiceCallText.Quick.REPLY, q("打开消息"))
+        assertEquals(VoiceCallText.Quick.BACK, q("回上一页"))
+        assertEquals(VoiceCallText.Quick.BACK, q("上一页"))
+        assertEquals(VoiceCallText.Quick.BACK, q("回到上一级"))
+        assertEquals(VoiceCallText.Quick.BACK, q("退回去"))
+        assertEquals(VoiceCallText.Quick.MAIN_PAGE, q("回到主页"))
+        assertEquals(VoiceCallText.Quick.MAIN_PAGE, q("回到第一页"))
+        assertEquals(VoiceCallText.Quick.MAIN_PAGE, q("第一页"))
+        assertEquals(VoiceCallText.Quick.MAIN_PAGE, q("回主页"))
+        assertEquals(VoiceCallText.Quick.HOME, q("回桌面"))
+        assertEquals(VoiceCallText.Quick.FAVORITE, q("点一下收藏"))
+        assertEquals(VoiceCallText.Quick.FAVORITE, q("把这个收藏了"))
+        assertEquals(VoiceCallText.Quick.SHARE, q("点一下分享"))
+        assertEquals(VoiceCallText.Quick.COMMENTS, q("看看评论"))
+        assertEquals(VoiceCallText.Quick.CLOSE_COMMENTS, q("退出评论"))
+        assertEquals(VoiceCallText.Quick.VOLUME_UP, q("音量大点"))
+        assertEquals(VoiceCallText.Quick.VOLUME_DOWN, q("声音小点"))
+        assertEquals(VoiceCallText.Quick.TAB, q("个人中心"))
+        assertEquals("我", VoiceCallText.quickCommand("打开个人中心")?.appName)
+        // 打开抖音消息页 runs both steps.
+        val two = seq("打开抖音消息页")!!
+        assertEquals(2, two.size)
+        assertEquals(VoiceCallText.Quick.OPEN_APP, two[0].kind)
+        assertEquals(VoiceCallText.Quick.REPLY, two[1].kind)
+        // Adjacent verb+target inside a longer glued sentence.
+        assertEquals(VoiceCallText.Quick.REPLY,
+            seq("这个视频太好笑了打开消息看看")!!.last().kind)
+        assertEquals(VoiceCallText.Quick.FAVORITE,
+            seq("嗯那个点一下收藏吧")!!.last().kind)
+        // Scattered words never assemble; questions stay with the model.
+        assertEquals(null, seq("我想看评论里大家怎么说"))
+        assertEquals(null, q("这个视频的评论区吵翻了"))
+        // Negation only blocks initial/pre-verb, not stray 别.
+        assertEquals(null, q("别打开抖音"))
+        assertEquals(null, q("不要下滑"))
+        assertEquals(null, seq("这个别收藏"))
+    }
+
+    @Test fun partialDestructiveWaitsForFinal() {
+        val t = VoiceCallText
+        assertTrue(t.needsFinalConfirmation(t.Quick.HANGUP))
+        assertTrue(t.needsFinalConfirmation(t.Quick.CLOSE_APP))
+        assertTrue(t.needsFinalConfirmation(t.Quick.HOME))
+        assertTrue(t.needsFinalConfirmation(t.Quick.BACK))
+        assertFalse(t.needsFinalConfirmation(t.Quick.SWIPE_NEXT))
+        assertFalse(t.needsFinalConfirmation(t.Quick.COMMENTS))
+        assertFalse(t.needsFinalConfirmation(t.Quick.FAVORITE))
+        assertFalse(t.needsFinalConfirmation(t.Quick.OPEN_APP))
+    }
+
+    @Test fun ambientLongSentenceFilterNarrow() {
+        val t = VoiceCallText
+        // Long video line, no verb/question marker: ambient.
+        assertTrue(t.isAmbientLongSentence("那一年他站在山顶上望着远方的云海心里想着故乡的模样久久不能平静"))
+        // Short speech never dropped, incl. greetings.
+        assertFalse(t.isAmbientLongSentence("你好"))
+        assertFalse(t.isAmbientLongSentence("这个视频真好看啊"))
+        // Any request verb / question structure passes.
+        assertFalse(t.isAmbientLongSentence("帮我查一下最近微波辐射对心脏影响的文献有哪些"))
+        assertFalse(t.isAmbientLongSentence("你觉得这个视频里讲的那个方法到底靠不靠谱呢"))
+        assertFalse(t.isAmbientLongSentence("我想把刚才那个视频收藏起来等会儿再慢慢看一遍"))
+    }
 }

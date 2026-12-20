@@ -132,10 +132,11 @@ class DoubaoVoice(private val context: Context, private val apiKey: String,
 
     private fun fullRequest(): ByteArray {
         val hotwords = JSONArray()
-        (listOf("抖音", "DSH", "评论区", "点赞", "下滑", "上滑", "微信", "哔哩哔哩",
-            "小红书", "续火花", "打开", "关闭", "不用了", "首页", "消息页", "发现页",
-            "私信", "挂断", "返回", "关注", "收藏", "分享", "搜索", "刷新", "暂停",
-            "播放", "截图", "手电筒", "静音", "锁屏", "通知栏") +
+        // Hotwords only for proper names ASR would otherwise mangle.
+        // Common command words （返回/暂停/关闭/收藏…) are deliberately
+        // absent: boosting them also boosts video lines into commands.
+        // The correction table covers their mishearings instead.
+        (listOf("抖音", "DSH", "微信", "哔哩哔哩", "小红书", "续火花", "私信") +
             extraHotwords.filter { it.length in 2..12 }).distinct().take(80).forEach {
             hotwords.put(JSONObject().put("word", it))
         }

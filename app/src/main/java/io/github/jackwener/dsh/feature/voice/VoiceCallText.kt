@@ -592,7 +592,7 @@ object VoiceCallText {
         "点个站" to "点个赞", "点站" to "点赞", "点个攒" to "点个赞",
         "续花火" to "续火花", "续火花儿" to "续火花", "虚火花" to "续火花",
         "热帮" to "热榜", "热绑" to "热榜", "热搜榜" to "热搜",
-        "反回" to "返回", "饭回" to "返回", "退回" to "返回",
+        "反回" to "返回", "饭回" to "返回",
         "下一个是频" to "下一个视频", "上一个是频" to "上一个视频",
         "小红数" to "小红书", "哔哩哔哩" to "哔哩哔哩", "比站" to "b站",
         "高得地图" to "高德地图", "支负宝" to "支付宝", "淘包" to "淘宝",
@@ -629,7 +629,7 @@ object VoiceCallText {
         TAP_CENTER, SEARCH, HANGUP, TAB, LOCK, NOTIFICATIONS, QUICK_SETTINGS,
         FLASHLIGHT, MUTE, UNMUTE, BRIGHTNESS_UP, BRIGHTNESS_DOWN, NEXT_TRACK,
         PREV_TRACK, WIFI_SETTINGS, BLUETOOTH_SETTINGS, FAST_FORWARD, REWIND,
-        LONG_PRESS, DOUBLE_TAP, SCROLL_TOP, INPUT_TEXT, BACKSPACE }
+        LONG_PRESS, DOUBLE_TAP, SCROLL_TOP, INPUT_TEXT, BACKSPACE, MAIN_PAGE }
 
     data class QuickCommand(val kind: Quick, val appName: String = "", val label: String, val repeat: Int = 1)
 
@@ -767,6 +767,153 @@ object VoiceCallText {
         "相机" to "com.android.camera", "设置" to "com.android.settings",
     )
 
+
+    /**
+     * Interrupting / hard-to-undo ops never fire on a partial: a video
+     * line's partial fragment （等等/算了/拜拜/关闭…) is exactly the shape
+     * that used to trigger 停止/挂断/回桌面 mid-video. They wait for the
+     * final whole utterance, which video speech rarely produces as a
+     * clean command. Reversible ops （下滑/评论/收藏…) stay instant.
+     */
+    fun needsFinalConfirmation(kind: Quick): Boolean = kind in setOf(
+        Quick.HANGUP, Quick.CLOSE_APP, Quick.HOME, Quick.MAIN_PAGE, Quick.BACK,
+        Quick.CLOSE_COMMENTS, Quick.LOCK, Quick.RECENTS, Quick.NOTIFICATIONS,
+        Quick.QUICK_SETTINGS, Quick.BACKSPACE, Quick.INPUT_TEXT)
+
+    /**
+     * Ambient long-sentence filter (video lines / room talk): a long
+     * final with no command verb and no question structure is not
+     * addressed to the assistant. Deliberately narrow -- short
+     * utterances and anything carrying a verb/question marker always
+     * pass, so a real request is never silently dropped (the old
+     * address-scoring gate that ate "你好" is not coming back).
+     * Caller additionally requires a video app in front and no recent
+     * accepted command.
+     */
+    fun isAmbientLongSentence(text: String): Boolean {
+        val n = normalize(correctHeard(text))
+        if (n.length < 18) return false
+        val markers = listOf(
+            // question structure
+            "吗", "呢", "为什么", "怎么", "什么", "谁", "哪", "多少", "能不能",
+            "可以吗", "是不是", "有没有", "?", "？",
+            // request / command verbs and address forms
+            "帮我", "请", "给我", "我想", "我要", "打开", "关闭", "关掉", "查",
+            "找", "看", "点", "回", "去", "发送", "发给", "写", "读", "翻译",
+            "总结", "解释", "告诉", "提醒", "设置", "调", "换", "买", "订",
+            "播放", "暂停", "搜索", "下滑", "上滑", "评论", "收藏", "分享",
+            "关注", "消息", "续火花", "截图", "音量", "亮度")
+        return markers.none { it in n }
+    }
+
+    // ---- Verb + target decomposition ----
+    //
+    // Fixed whole phrases do not survive natural speech ("打开消息" vs
+    // "打开抖音消息页" vs "点一下收藏"). A command is a verb plus a
+    // target; targets carry synonyms. Long sentences only match when
+    // verb and target are adjacent, so scattered words in a video line
+    // cannot assemble into a command.
+
+    /** Target synonyms -> command. Longest names first when scanning. */
+    private val TARGETS: List<Pair<List<String>, QuickCommand>> = listOf(
+        listOf("消息页", "消息界面", "消息面板", "私信页", "私信", "消息") to
+            QuickCommand(Quick.REPLY, label = "已打开消息"),
+        listOf("评论区", "评论") to QuickCommand(Quick.COMMENTS, label = "已打开评论"),
+        listOf("收藏") to QuickCommand(Quick.FAVORITE, label = "已收藏"),
+        listOf("分享", "转发") to QuickCommand(Quick.SHARE, label = "已打开分享"),
+        listOf("关注") to QuickCommand(Quick.FOLLOW, label = "已关注"),
+        listOf("搜索") to QuickCommand(Quick.SEARCH, label = "已打开搜索"),
+        listOf("点赞", "红心") to QuickCommand(Quick.LIKE, label = "已点赞"),
+        listOf("发现页", "发现") to QuickCommand(Quick.TAB, "发现", "已打开发现"),
+        listOf("个人中心", "个人页", "我的") to QuickCommand(Quick.TAB, "我", "已打开我的"),
+        listOf("首页") to QuickCommand(Quick.TAB, "首页", "已打开首页"),
+        listOf("上一页", "上一级", "上一屏") to QuickCommand(Quick.BACK, label = "已返回"),
+        listOf("第一页", "主页") to QuickCommand(Quick.MAIN_PAGE, label = "已回主页"),
+        listOf("桌面") to QuickCommand(Quick.HOME, label = "已回桌面"),
+        listOf("通知栏") to QuickCommand(Quick.NOTIFICATIONS, label = "已打开通知栏"),
+    )
+
+    private val OPEN_VERBS = listOf("打开一下", "点开一下", "看一下", "点一下",
+        "打开", "开启", "点开", "看看", "看", "点", "进入", "进", "去", "回到", "回")
+    private val CLOSE_VERBS = listOf("关掉", "关闭", "退出", "关")
+
+    /** Bare target （消息/评论区/上一页…), no verb needed. */
+    private fun targetCommand(n: String): QuickCommand? {
+        for ((names, cmd) in TARGETS) if (n in names) return cmd
+        return null
+    }
+
+    /**
+     * Whole-utterance verb+target: 打开消息 / 点一下收藏 / 回到上一页 /
+     * 退出评论 / 把这个收藏了 (demonstrative stripped by caller forms).
+     */
+    private fun verbTargetCommand(n: String): QuickCommand? {
+        // 把这个/这条/那个 + target (+了): "把这个收藏了".
+        for (pre in listOf("这个", "这条", "那个", "这")) {
+            if (n.startsWith(pre)) targetCommand(n.removePrefix(pre))?.let { return it }
+        }
+        for (verb in CLOSE_VERBS) {
+            if (!n.startsWith(verb)) continue
+            val rest = n.removePrefix(verb)
+            // Closing comments is BACK; closing other targets is ambiguous
+            // （取消收藏？) and stays with the model. App close is handled
+            // by the caller.
+            if (rest in listOf("评论", "评论区")) return QuickCommand(Quick.CLOSE_COMMENTS, label = "已关评论")
+            if (rest in listOf("消息", "消息页", "私信", "搜索")) return QuickCommand(Quick.BACK, label = "已返回")
+            // Unknown rest may be an app name （关闭抖音）: caller decides.
+        }
+        for (verb in OPEN_VERBS) {
+            if (!n.startsWith(verb)) continue
+            val rest = n.removePrefix(verb).removePrefix("一下").removePrefix("个")
+            targetCommand(rest)?.let { return it }
+        }
+        // 音量大点 / 声音小点 / 亮度大一点: noun + direction, no fixed phrase.
+        if (n.length <= 8 && ("音量" in n || "声音" in n || "大声" in n || "小声" in n)) {
+            if ("大" in n) return QuickCommand(Quick.VOLUME_UP, label = "音量已调大")
+            if ("小" in n) return QuickCommand(Quick.VOLUME_DOWN, label = "音量已调小")
+        }
+        if (n.length <= 8 && ("亮度" in n || "屏幕" in n)) {
+            if ("亮" in n || "大" in n) return QuickCommand(Quick.BRIGHTNESS_UP, label = "亮度已调大")
+            if ("暗" in n || "小" in n) return QuickCommand(Quick.BRIGHTNESS_DOWN, label = "亮度已调小")
+        }
+        return null
+    }
+
+    /**
+     * Adjacent verb+target inside a longer sentence (ASR glued video
+     * speech to the command, or filler around it). Adjacency is the
+     * guard: 打开…消息 with words between does not match.
+     */
+    private fun adjacentVerbTarget(n: String): QuickCommand? {
+        if (n.length > 24) return null
+        if (listOf("查", "热榜", "热搜", "为什么", "多少钱", "谁是", "什么是",
+                "怎么", "吗", "讨论", "分析", "总结").any { it in n }) return null
+        var best: Pair<Int, QuickCommand>? = null
+        for (verb in OPEN_VERBS + CLOSE_VERBS) {
+            var at = n.indexOf(verb)
+            while (at >= 0) {
+                val rest = n.substring(at + verb.length).removePrefix("一下").removePrefix("个")
+                for ((names, cmd) in TARGETS) for (name in names) {
+                    if (rest.startsWith(name)) {
+                        val resolved = if (verb in CLOSE_VERBS) when (cmd.kind) {
+                            Quick.COMMENTS -> QuickCommand(Quick.CLOSE_COMMENTS, label = "已关评论")
+                            Quick.REPLY, Quick.SEARCH -> QuickCommand(Quick.BACK, label = "已返回")
+                            else -> null
+                        } else cmd
+                        if (resolved != null && (best == null || at < best.first)) best = at to resolved
+                    }
+                }
+                at = n.indexOf(verb, at + 1)
+            }
+        }
+        // Target-first form: 评论区打开 / 消息打开一下.
+        if (best == null) for ((names, cmd) in TARGETS) for (name in names) {
+            val at = n.indexOf(name)
+            if (at >= 0 && n.substring(at + name.length).startsWith("打开")) return cmd
+        }
+        return best?.second
+    }
+
     /**
      * Match a short screen op that needs no model: swipes, back/home, like,
      * comments, play/pause, volume, screenshot, opening a known app.
@@ -775,9 +922,13 @@ object VoiceCallText {
      * the model. Null = not a quick command.
      */
     fun quickCommand(text: String): QuickCommand? {
-        // Negation guard: 不要下滑 / 我不想看评论 must never execute.
+        // Negation guard: 不要下滑 / 我不想看评论 / 别打开抖音 must never
+        // execute, but a stray 别 inside other words （特别/区别） must not
+        // kill the whole command -- only initial or pre-verb negation.
         val raw = normalize(correctHeard(text))
-        if (listOf("不要", "不想", "别", "不用", "没想", "不许").any { raw.contains(it) }) return null
+        if (Regex("^(不要|不想|不用|不许|没想|别)").containsMatchIn(raw) ||
+            Regex("(不要|不想|不用|不许|没想|别)(打开|开启|看|点|关|回|去|进|滑|刷|收藏|分享|关注|搜索|评论|消息|下滑|上滑|播放|暂停|点赞)")
+                .containsMatchIn(raw)) return null
         var n = raw
         // Filler / framing around a short op must not push it to the model:
         // "嗯那个往下滑一下吧" is still just 下滑. Strip repeatedly.
@@ -805,8 +956,11 @@ object VoiceCallText {
                 QuickCommand(Quick.SWIPE_PREV, label = "已上滑")
             "左滑", "往左滑" -> QuickCommand(Quick.SWIPE_LEFT, label = "已左滑")
             "右滑", "往右滑" -> QuickCommand(Quick.SWIPE_RIGHT, label = "已右滑")
-            "返回", "退回去", "回去" -> QuickCommand(Quick.BACK, label = "已返回")
-            "回桌面", "回到桌面", "回主页", "桌面" -> QuickCommand(Quick.HOME, label = "已回桌面")
+            "返回", "退回去", "回去", "退回", "返回去", "上一页", "上一级", "回上一页", "回到上一页",
+            "回上一级", "回到上一级", "上一屏" -> QuickCommand(Quick.BACK, label = "已返回")
+            "回桌面", "回到桌面", "桌面" -> QuickCommand(Quick.HOME, label = "已回桌面")
+            "回主页", "回到主页", "主页", "第一页", "回到第一页", "回第一页", "桌面第一页" ->
+                QuickCommand(Quick.MAIN_PAGE, label = "已回主页")
             "最近任务", "多任务" -> QuickCommand(Quick.RECENTS, label = "已打开最近任务")
             "点个赞", "点赞", "赞一个", "双击点赞", "赞", "给个赞", "红心" -> QuickCommand(Quick.LIKE, label = "已点赞")
             "打开评论", "看评论", "评论区", "点开评论", "评论", "点评论", "看下评论", "打开评论区" ->
@@ -819,16 +973,16 @@ object VoiceCallText {
             "刷新" -> QuickCommand(Quick.REFRESH, label = "已刷新")
             "点一下", "点击", "点屏幕", "点中间" -> QuickCommand(Quick.TAP_CENTER, label = "已点击")
             "搜索", "打开搜索", "点搜索" -> QuickCommand(Quick.SEARCH, label = "已打开搜索")
-            "关评论", "关掉评论", "关闭评论" -> QuickCommand(Quick.CLOSE_COMMENTS, label = "已关评论")
+            "关评论", "关掉评论", "关闭评论", "退出评论", "退出评论区" -> QuickCommand(Quick.CLOSE_COMMENTS, label = "已关评论")
             "暂停", "播放", "暂停播放", "继续播放" -> QuickCommand(Quick.PLAY_PAUSE, label = "已切换播放")
             "音量调大", "调大音量", "声音大一点", "大声点" -> QuickCommand(Quick.VOLUME_UP, label = "音量已调大")
             "音量调小", "调小音量", "声音小一点", "小声点" -> QuickCommand(Quick.VOLUME_DOWN, label = "音量已调小")
             "截图", "截屏" -> QuickCommand(Quick.SCREENSHOT, label = "已截图")
             "打开消息页", "消息页", "私信", "打开私信", "消息界面", "消息面板" ->
                 QuickCommand(Quick.REPLY, label = "已打开消息")
-            "首页", "打开首页", "主页" -> QuickCommand(Quick.TAB, "首页", "已打开首页")
+            "首页", "打开首页" -> QuickCommand(Quick.TAB, "首页", "已打开首页")
             "发现页", "打开发现", "发现" -> QuickCommand(Quick.TAB, "发现", "已打开发现")
-            "我的", "我", "个人页", "打开我的" -> QuickCommand(Quick.TAB, "我", "已打开我的")
+            "我的", "我", "个人页", "打开我的", "个人中心", "打开个人中心" -> QuickCommand(Quick.TAB, "我", "已打开我的")
             "挂断", "挂了吧", "结束通话", "挂电话" -> QuickCommand(Quick.HANGUP, label = "已挂断")
             "锁屏" -> QuickCommand(Quick.LOCK, label = "已锁屏")
             "通知栏", "打开通知栏", "下拉通知" -> QuickCommand(Quick.NOTIFICATIONS, label = "已打开通知栏")
@@ -849,6 +1003,7 @@ object VoiceCallText {
             "回到顶部", "回顶部", "到顶部" -> QuickCommand(Quick.SCROLL_TOP, label = "已回顶部")
             "删掉", "退格", "删除一个字" -> QuickCommand(Quick.BACKSPACE, label = "已删一字")
             else -> {
+                verbTargetCommand(n)?.let { return it }
                 val open = QUICK_APPS.keys.firstOrNull { n == "打开$it" || n == "开启$it" || n == "进$it" || n == "去$it" || n == "开$it" }
                 val close = QUICK_APPS.keys.firstOrNull {
                     n == "关闭$it" || n == "关掉$it" || n == "退出$it" || n == "关$it" || n == "把${it}关掉" || n == "把${it}关闭"
@@ -910,30 +1065,32 @@ object VoiceCallText {
             for (open in listOf("打开$app", "开启$app", "进$app", "去$app", "开$app")) {
                 if (!n.startsWith(open) || n.length == open.length) continue
                 val rest = n.removePrefix(open).removePrefix("的").removeSuffix("吧")
+                    .removeSuffix("一下")
+                // 打开抖音消息页 = open Douyin, then messages: the rest is
+                // a bare target or verb+target, same decomposition as a
+                // standalone command.
                 val step = when (rest) {
-                    "评论区", "评论", "的评论区", "的评论" -> QuickCommand(Quick.COMMENTS, label = "评论区打开了")
-                    "消息", "私信" -> QuickCommand(Quick.REPLY, label = "消息打开了")
-                    "搜索" -> QuickCommand(Quick.SEARCH, label = "搜索打开了")
                     "下滑", "往下滑" -> QuickCommand(Quick.SWIPE_NEXT, label = "已下滑")
-                    "点赞" -> QuickCommand(Quick.LIKE, label = "已点赞")
-                    else -> null
+                    "上滑", "往上滑" -> QuickCommand(Quick.SWIPE_PREV, label = "已上滑")
+                    else -> targetCommand(rest.removePrefix("的"))
+                        ?: verbTargetCommand(rest.removePrefix("的"))
                 }
                 if (step != null) return listOf(
                     QuickCommand(Quick.OPEN_APP, app, "已打开$app"), step)
             }
         }
-        // Contextual extraction: ASR rarely returns the exact whole command.
-        if (n.length <= 18 && listOf("查", "热榜", "热搜", "为什么", "多少钱", "谁是", "什么是")
+        // Contextual extraction: ASR rarely returns the exact whole
+        // command (video speech glued on, filler around it). Adjacent
+        // verb+target only -- scattered words never assemble a command.
+        if (n.length <= 24 && listOf("查", "热榜", "热搜", "为什么", "多少钱", "谁是", "什么是")
                 .none { it in n }) {
             val app = QUICK_APPS.keys.firstOrNull { it in n }
-            val target = when {
-                "评论" in n -> QuickCommand(Quick.COMMENTS, label = "评论区打开了")
-                "回消息" in n || "回复消息" in n -> QuickCommand(Quick.REPLY, label = "消息打开了")
-                "点赞" in n || "红心" in n -> QuickCommand(Quick.LIKE, label = "已点赞")
+            val target = adjacentVerbTarget(n) ?: when {
                 "往下滑" in n || "下滑" in n || "下一个视频" in n ->
                     QuickCommand(Quick.SWIPE_NEXT, label = "已下滑")
                 "往上滑" in n || "上滑" in n || "上一个视频" in n ->
                     QuickCommand(Quick.SWIPE_PREV, label = "已上滑")
+                "点赞" in n || "红心" in n -> QuickCommand(Quick.LIKE, label = "已点赞")
                 else -> null
             }
             if (target != null) {
