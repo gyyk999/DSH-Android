@@ -122,6 +122,8 @@ private class Speaker(
     val queuedTexts: List<String> get() = queuedTextsState
     /** Chunks waiting for the engine to come up. */
     private var waiting: List<String> = emptyList()
+    /** Echo checks only while actually speaking; after playback, user repetition is user speech. */
+    fun echoTexts(): List<String> = if (speaking) queuedTextsState else emptyList()
 
     private val tts: TextToSpeech = TextToSpeech(context.applicationContext) { status ->
         scope.launch {
