@@ -9,7 +9,9 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.AudioDeviceInfo
 import android.os.Build
+import android.graphics.Rect
 import android.provider.Settings
+import android.view.accessibility.AccessibilityNodeInfo
 import android.util.Log
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
@@ -82,6 +84,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 
 /**
@@ -507,6 +510,9 @@ class VoiceCallController private constructor(private val appContext: Context) {
     private var cachedSnapshot: io.github.jackwener.dsh.service.ScreenSnapshot? = null
     private var cachedPkg: String? = null
     private var cachedAt = 0L
+    private var cachedLayoutVersion = -1L
+    private var cachedW = 0
+    private var cachedH = 0
     private fun latency(stage: String, sinceMs: Long) {
         Log.i("VoiceLatency", stage + " " + (System.currentTimeMillis() - sinceMs) + "ms")
     }
@@ -539,6 +545,7 @@ class VoiceCallController private constructor(private val appContext: Context) {
         mouthError = null; pendingRecordLabel = null; pendingRecordCount = 0
         pendingRecordJob?.cancel(); pendingRecordJob = null
         flashOn = false; cachedSnapshot = null; cachedPkg = null; cachedAt = 0L
+        cachedLayoutVersion = -1L; cachedW = 0; cachedH = 0
         lastSpeakingAt = 0L; lastEchoTexts = emptyList()
         instructedSessions.clear()
         callStartedAt = System.currentTimeMillis(); lastLoudAt = 0L; lastAcceptedAt = 0L; lastReplyAt = 0L
@@ -1007,50 +1014,141 @@ class VoiceCallController private constructor(private val appContext: Context) {
     }
 
     /**
-     * Run a quick screen op straight through accessibility. True when it
-     * was dispatched; false falls through to the model (no accessibility,
-     * like/comment button not found outside known video apps, app missing).
+     * Run a quick screen op locally, fastest accurate route first:
+     * system global actions / media keys, then the real node's
+     * ACTION_CLICK, then a gesture on that node's centre, then plain
+     * gestures for ops that are gestures by definition (swipe, double-tap
+     * like, fast-forward). Element-targeted ops never tap hard-coded
+     * screen fractions -- layouts shift and 评论 landed on 收藏 that way.
+     * Node lookup uses the cached quick snapshot (app windows only) when
+     * the layout has not changed, so repeat ops skip the tree walk; a
+     * missing node reports fast instead of guessing a coordinate.
      * Benign navigation only -- send/delete/pay never take this path, and
      * a pending approval card blocks it in the caller.
      */
-    private fun runQuick(quick: VoiceCallText.QuickCommand): Boolean {
+    private suspend fun runQuick(quick: VoiceCallText.QuickCommand): Boolean {
         val svc = DshAccessibilityService.instance
         val dm = appContext.resources.displayMetrics
         val w = dm.widthPixels.toFloat(); val h = dm.heightPixels.toFloat()
-        // Node search runs off-main (a full snapshot on the main thread was
-        // the visible lag on 评论/点赞); known video-app rail positions are
-        // the instant fallback when no labelled node is found.
-        fun tapNode(fallback: Pair<Float, Float>?, rightSideOnly: Boolean = true, vararg words: String): Boolean {
-            if (svc == null && fallback == null) return false
-            if (fallback != null && svc != null) {
-                quickJobs += scope.launch(Dispatchers.IO) { svc.tap(w * fallback.first, h * fallback.second, 40) }
-                return true
-            }
-            val gen = cancelGen
-            quickJobs += scope.launch(Dispatchers.IO) {
-                if (gen != cancelGen) return@launch
-                val fgNow = DshAccessibilityService.foregroundPackage.value
-                val snap = if (cachedSnapshot != null && cachedPkg == fgNow &&
-                    System.currentTimeMillis() - cachedAt < 3_000) cachedSnapshot
-                else svc?.let { runCatching { it.snapshot() }.getOrNull() }
-                    .also { cachedSnapshot = it; cachedPkg = fgNow; cachedAt = System.currentTimeMillis() }
-                if (gen != cancelGen) return@launch
-                val hit = snap?.elements
-                    ?.firstOrNull { e ->
-                        val label = listOfNotNull(e.text, e.desc).joinToString(" ")
-                        words.any { it in label } && (!rightSideOnly || e.x > w * 0.55f)
-                    }
-                when {
-                    hit != null && svc != null -> svc.tap(hit.x.toFloat(), hit.y.toFloat())
-                    fallback != null && svc != null -> svc.tap(w * fallback.first, h * fallback.second, 40)
-                    else -> scope.launch { note = "没找到入口，你再说一次" }
-                }
-            }
-            return true
+        fun clearCache() {
+            cachedSnapshot = null; cachedPkg = null; cachedAt = 0L
+            cachedLayoutVersion = -1L; cachedW = 0; cachedH = 0
         }
-        fun tapAt(x: Float, y: Float): Boolean {
+        suspend fun tapNode(kind: VoiceCallText.Quick, appName: String = ""): Boolean {
+            val service = svc ?: return false
+            val t0 = System.currentTimeMillis()
+            val gen = cancelGen
+            val done = withTimeoutOrNull(900) {
+                for (attempt in 0..1) {
+                    if (gen != cancelGen) return@withTimeoutOrNull false
+                    val fgNow = DshAccessibilityService.foregroundPackage.value
+                    val cacheAge = System.currentTimeMillis() - cachedAt
+                    val cacheHit = attempt == 0 && cachedSnapshot != null &&
+                        cachedPkg == fgNow && cachedW == w.toInt() && cachedH == h.toInt() &&
+                        cachedLayoutVersion == DshAccessibilityService.layoutVersion &&
+                        cacheAge < 3_000
+                    val snap = if (cacheHit) cachedSnapshot!! else {
+                        val fresh = withContext(Dispatchers.IO) {
+                            runCatching { service.quickSnapshot() }.getOrNull()
+                        } ?: return@withTimeoutOrNull false
+                        cachedSnapshot = fresh; cachedPkg = fgNow
+                        cachedAt = System.currentTimeMillis()
+                        cachedLayoutVersion = DshAccessibilityService.layoutVersion
+                        cachedW = w.toInt(); cachedH = h.toInt()
+                        fresh
+                    }
+                    val idx = VoiceCallText.quickNodeIndex(
+                        snap.elements, kind, appName, w.toInt(), h.toInt())
+                    if (idx == null) {
+                        // A very fresh cached snapshot with no node means the
+                        // control really is absent: report at once. Otherwise
+                        // one short retry covers a page still loading.
+                        if (cacheHit && cacheAge < 800) return@withTimeoutOrNull false
+                        if (attempt == 0 && System.currentTimeMillis() - t0 < 450) {
+                            delay(150); clearCache(); continue
+                        }
+                        Log.i("VoiceLatency", "node-" + kind + " route=notfound cache=" +
+                            (if (cacheHit) "hit" else "miss") + " elements=" + snap.elements.size +
+                            " " + (System.currentTimeMillis() - t0) + "ms")
+                        return@withTimeoutOrNull false
+                    }
+                    val element = snap.elements[idx]
+                    val node = snap.nodes.getOrNull(idx)
+                    // Fastest accurate route: the node's own ACTION_CLICK
+                    // (or a reasonably-sized clickable ancestor's).
+                    var clickTarget: AccessibilityNodeInfo? = null
+                    var cur: AccessibilityNodeInfo? = node
+                    var hops = 0
+                    while (cur != null && hops <= 3) {
+                        if (cur.isClickable && cur.isEnabled) {
+                            val r = Rect().also(cur::getBoundsInScreen)
+                            if (hops == 0 || (r.width() <= w * 0.55f && r.height() <= h * 0.32f)) {
+                                clickTarget = cur
+                            }
+                            break
+                        }
+                        cur = runCatching { cur.parent }.getOrNull(); hops++
+                    }
+                    val target = clickTarget
+                    if (target != null) {
+                        val clicked = withContext(Dispatchers.IO) {
+                            runCatching {
+                                target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                            }.getOrDefault(false)
+                        }
+                        if (clicked) {
+                            Log.i("VoiceLatency", "node-" + kind + " route=action-click cache=" +
+                                (if (cacheHit) "hit" else "miss") + " elements=" + snap.elements.size +
+                                " " + (System.currentTimeMillis() - t0) + "ms")
+                            clearCache()
+                            return@withTimeoutOrNull true
+                        }
+                        if (cacheHit && attempt == 0) { clearCache(); continue }
+                    }
+                    // Node exists but does not take ACTION_CLICK: gesture on
+                    // its real centre (never a remembered fraction).
+                    val tapped = service.tap(element.x.toFloat(), element.y.toFloat(), 40)
+                    Log.i("VoiceLatency", "node-" + kind + " route=centre cache=" +
+                        (if (cacheHit) "hit" else "miss") + " elements=" + snap.elements.size +
+                        " " + (System.currentTimeMillis() - t0) + "ms")
+                    clearCache()
+                    return@withTimeoutOrNull tapped
+                }
+                false
+            }
+            return done == true
+        }
+        // Node scroll action when a valid cached snapshot already knows a
+        // big scrollable container; never scan just to scroll (the gesture
+        // starts sooner). Video apps keep the swipe: ACTION_SCROLL can hit
+        // an inner list instead of switching the video.
+        suspend fun cachedScroll(forward: Boolean, times: Int = 1): Boolean {
             if (svc == null) return false
-            quickJobs += scope.launch(Dispatchers.IO) { svc.tap(w * x, h * y, 40) }; return true
+            val snap = cachedSnapshot ?: return false
+            if (cachedPkg != DshAccessibilityService.foregroundPackage.value ||
+                cachedLayoutVersion != DshAccessibilityService.layoutVersion ||
+                System.currentTimeMillis() - cachedAt >= 3_000) return false
+            val idx = snap.elements.indices
+                .filter { i ->
+                    val e = snap.elements[i]
+                    !e.system && "scroll" in e.flags &&
+                        e.width > w * 0.5f && e.height > h * 0.35f
+                }
+                .maxByOrNull { snap.elements[it].width.toLong() * snap.elements[it].height }
+                ?: return false
+            val node = snap.nodes.getOrNull(idx) ?: return false
+            if (!node.isScrollable) return false
+            val action = if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+            var done = false
+            for (i in 0 until times) {
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching { node.performAction(action) }.getOrDefault(false)
+                }
+                if (ok) done = true else break
+            }
+            if (done) clearCache()
+            return done
         }
         val fg = DshAccessibilityService.foregroundPackage.value
         val videoApp = fg in setOf("com.ss.android.ugc.aweme", "tv.danmaku.bili", "com.xingin.xhs")
@@ -1142,8 +1240,12 @@ class VoiceCallController private constructor(private val appContext: Context) {
             else -> {
                 if (svc == null) false else when (quick.kind) {
                     // "往下滑" = next video: finger swipes up. 220 ms, centre column.
-                    VoiceCallText.Quick.SWIPE_NEXT -> { quickJobs += scope.launch(Dispatchers.IO) { svc.swipe(w * 0.5f, h * 0.75f, w * 0.5f, h * 0.25f, 160) }; true }
-                    VoiceCallText.Quick.SWIPE_PREV -> { quickJobs += scope.launch(Dispatchers.IO) { svc.swipe(w * 0.5f, h * 0.25f, w * 0.5f, h * 0.75f, 160) }; true }
+                    VoiceCallText.Quick.SWIPE_NEXT ->
+                        if (!videoApp && cachedScroll(forward = true)) true
+                        else { quickJobs += scope.launch(Dispatchers.IO) { svc.swipe(w * 0.5f, h * 0.75f, w * 0.5f, h * 0.25f, 160) }; true }
+                    VoiceCallText.Quick.SWIPE_PREV ->
+                        if (!videoApp && cachedScroll(forward = false)) true
+                        else { quickJobs += scope.launch(Dispatchers.IO) { svc.swipe(w * 0.5f, h * 0.25f, w * 0.5f, h * 0.75f, 160) }; true }
                     VoiceCallText.Quick.SWIPE_LEFT -> { quickJobs += scope.launch(Dispatchers.IO) { svc.swipe(w * 0.82f, h * 0.5f, w * 0.18f, h * 0.5f, 160) }; true }
                     VoiceCallText.Quick.SWIPE_RIGHT -> { quickJobs += scope.launch(Dispatchers.IO) { svc.swipe(w * 0.18f, h * 0.5f, w * 0.82f, h * 0.5f, 160) }; true }
                     VoiceCallText.Quick.BACK, VoiceCallText.Quick.CLOSE_COMMENTS ->
@@ -1159,33 +1261,23 @@ class VoiceCallController private constructor(private val appContext: Context) {
                         scope.launch(Dispatchers.IO) {
                             svc.tap(w * 0.5f, h * 0.45f, 40); kotlinx.coroutines.delay(80); svc.tap(w * 0.5f, h * 0.45f, 40)
                         }; true
-                    } else tapNode(null, true, "点赞", "赞")
-                    VoiceCallText.Quick.COMMENTS ->
-                        tapNode(if (fg == "com.ss.android.ugc.aweme") 0.92f to 0.68f else null, true, "评论")
-                    VoiceCallText.Quick.REPLY ->
-                        tapNode(if (fg == "com.ss.android.ugc.aweme") 0.72f to 0.965f else null, false, "消息", "回复")
-                    VoiceCallText.Quick.FOLLOW ->
-                        tapNode(if (fg == "com.ss.android.ugc.aweme") 0.92f to 0.535f else null, true, "关注")
-                    VoiceCallText.Quick.FAVORITE ->
-                        tapNode(if (fg == "com.ss.android.ugc.aweme") 0.92f to 0.775f else null, true, "收藏")
-                    VoiceCallText.Quick.SHARE ->
-                        tapNode(if (fg == "com.ss.android.ugc.aweme") 0.92f to 0.865f else null, true, "分享")
+                    } else tapNode(VoiceCallText.Quick.LIKE)
+                    VoiceCallText.Quick.COMMENTS -> tapNode(VoiceCallText.Quick.COMMENTS)
+                    VoiceCallText.Quick.REPLY -> tapNode(VoiceCallText.Quick.REPLY)
+                    VoiceCallText.Quick.FOLLOW -> tapNode(VoiceCallText.Quick.FOLLOW)
+                    VoiceCallText.Quick.FAVORITE -> tapNode(VoiceCallText.Quick.FAVORITE)
+                    VoiceCallText.Quick.SHARE -> tapNode(VoiceCallText.Quick.SHARE)
                     VoiceCallText.Quick.REFRESH -> {
                         quickJobs += scope.launch(Dispatchers.IO) { svc.swipe(w * 0.5f, h * 0.30f, w * 0.5f, h * 0.62f, 180) }; true
                     }
-                    VoiceCallText.Quick.TAP_CENTER -> tapAt(0.5f, 0.45f)
-                    VoiceCallText.Quick.SEARCH ->
-                        tapNode(if (fg == "com.ss.android.ugc.aweme") 0.92f to 0.055f else null, false, "搜索")
+                    VoiceCallText.Quick.TAP_CENTER -> {
+                        quickJobs += scope.launch(Dispatchers.IO) { svc.tap(w * 0.5f, h * 0.45f, 40) }; true
+                    }
+                    VoiceCallText.Quick.SEARCH -> tapNode(VoiceCallText.Quick.SEARCH)
                     VoiceCallText.Quick.PLAY_PAUSE -> if (videoApp) {
                         quickJobs += scope.launch(Dispatchers.IO) { svc.tap(w * 0.5f, h * 0.45f, 40) }; true
                     } else false
-                    VoiceCallText.Quick.TAB -> {
-                        val x = when (quick.appName) {
-                            "首页" -> 0.10f; "发现" -> 0.30f; "我" -> 0.90f; else -> 0.5f
-                        }
-                        if (fg == "com.ss.android.ugc.aweme") tapAt(x, 0.965f)
-                        else tapNode(null, false, quick.appName)
-                    }
+                    VoiceCallText.Quick.TAB -> tapNode(VoiceCallText.Quick.TAB, quick.appName)
                     VoiceCallText.Quick.LOCK ->
                         svc.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN)
                     VoiceCallText.Quick.NOTIFICATIONS ->
@@ -1210,11 +1302,13 @@ class VoiceCallController private constructor(private val appContext: Context) {
                             svc.tap(w * 0.5f, h * 0.45f, 40); delay(80); svc.tap(w * 0.5f, h * 0.45f, 40)
                         }; true
                     }
-                    VoiceCallText.Quick.SCROLL_TOP -> {
-                        quickJobs += scope.launch(Dispatchers.IO) {
-                            repeat(3) { svc.swipe(w * 0.5f, h * 0.25f, w * 0.5f, h * 0.80f, 140); delay(120) }
-                        }; true
-                    }
+                    VoiceCallText.Quick.SCROLL_TOP ->
+                        if (!videoApp && cachedScroll(forward = false, times = 3)) true
+                        else {
+                            quickJobs += scope.launch(Dispatchers.IO) {
+                                repeat(3) { svc.swipe(w * 0.5f, h * 0.25f, w * 0.5f, h * 0.80f, 140); delay(120) }
+                            }; true
+                        }
                     else -> false
                 }
             }

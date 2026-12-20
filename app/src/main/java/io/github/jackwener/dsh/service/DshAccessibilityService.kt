@@ -39,6 +39,13 @@ class DshAccessibilityService : AccessibilityService() {
     override fun onInterrupt() {}
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
+        // Page/layout changes invalidate the voice quick-node cache. Content
+        // churn inside a playing video does not: the rail/tab layout is the
+        // same, and invalidating on every frame would defeat the cache.
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED) {
+            layoutVersion++
+        }
         // A click on the user's own screen: what opens there next is the user's doing (AgentScreen.pullBack).
         if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED) {
             val pkg = event.packageName?.toString()
@@ -76,12 +83,15 @@ class DshAccessibilityService : AccessibilityService() {
      * keyboards, accessibility overlays and DSH's own windows (floating ball, quick panel) are left out
      * unless DSH is the only app on screen.
      */
-    fun snapshot(displayId: Int = Display.DEFAULT_DISPLAY): ScreenSnapshot {
+    /** Fast snapshot for voice quick ops: app windows only, no system UI walk, no wheel probing. */
+    fun quickSnapshot(): ScreenSnapshot = snapshot(Display.DEFAULT_DISPLAY, quick = true)
+
+    fun snapshot(displayId: Int = Display.DEFAULT_DISPLAY, quick: Boolean = false): ScreenSnapshot {
         val nodes = ArrayList<AccessibilityNodeInfo>()
         val elements = ArrayList<UiElement>()
         if (Build.VERSION.SDK_INT < 30) {
             val root = rootInActiveWindow
-            root?.let { walk(it, 0, false, nodes, elements) }
+            root?.let { walk(it, 0, false, nodes, elements, quick) }
             return ScreenSnapshot(displayId, root?.packageName?.toString(), elements, nodes)
         }
         val wins = windowsOnAllDisplays.get(displayId).orEmpty().mapNotNull { w -> w.root?.let { w to it } }
@@ -89,8 +99,8 @@ class DshAccessibilityService : AccessibilityService() {
         val others = apps.filter { it.second.packageName?.toString() != packageName }
         val shownApps = (others.ifEmpty { apps }).sortedByDescending { it.first.isActive || it.first.isFocused }
         val system = wins.filter { it.first.type == AccessibilityWindowInfo.TYPE_SYSTEM && it.second.packageName?.toString() != packageName }
-        shownApps.forEach { (_, root) -> walk(root, 0, false, nodes, elements) }
-        system.forEach { (_, root) -> walk(root, 0, true, nodes, elements) }
+        shownApps.forEach { (_, root) -> walk(root, 0, false, nodes, elements, quick) }
+        if (!quick) system.forEach { (_, root) -> walk(root, 0, true, nodes, elements) }
         val pkg = shownApps.firstOrNull()?.second?.packageName?.toString() ?: wins.firstOrNull()?.second?.packageName?.toString()
         return ScreenSnapshot(displayId, pkg, elements, nodes)
     }
@@ -130,7 +140,7 @@ class DshAccessibilityService : AccessibilityService() {
         })
     }
 
-    private fun walk(n: AccessibilityNodeInfo, depth: Int, system: Boolean, out: MutableList<AccessibilityNodeInfo>, els: MutableList<UiElement>) {
+    private fun walk(n: AccessibilityNodeInfo, depth: Int, system: Boolean, out: MutableList<AccessibilityNodeInfo>, els: MutableList<UiElement>, quick: Boolean = false) {
         if (!n.isVisibleToUser) return
         val text = n.text?.toString()?.take(120)
         val desc = n.contentDescription?.toString()?.take(120)
@@ -143,13 +153,13 @@ class DshAccessibilityService : AccessibilityService() {
                 if (n.isClickable) add("click"); if (n.isLongClickable) add("long"); if (n.isEditable) add("edit")
                 if (n.isScrollable) add("scroll"); if (n.isCheckable) add(if (n.isChecked) "checked" else "unchecked")
                 if (!n.isEnabled) add("disabled"); if (n.isFocused) add("focused")
-                if (isWheel(n)) add("wheel")
+                if (!quick && isWheel(n)) add("wheel")
             }
             els += UiElement(n.className?.toString()?.substringAfterLast('.') ?: "View", text, desc, n.viewIdResourceName?.substringAfter(":id/"),
-                r.centerX(), r.centerY(), depth, flags, n.isEditable, system)
+                r.centerX(), r.centerY(), r.width(), r.height(), depth, flags, n.isEditable, system)
             d = depth + 1
         }
-        for (i in 0 until n.childCount) n.getChild(i)?.let { walk(it, d, system, out, els) }
+        for (i in 0 until n.childCount) n.getChild(i)?.let { walk(it, d, system, out, els, quick) }
     }
 
     /** A picker wheel (screen_set_wheel sets it): only checked for scrollable nodes and picker/wheel classes. */
@@ -260,6 +270,9 @@ class DshAccessibilityService : AccessibilityService() {
         }
 
         @Volatile var instance: DshAccessibilityService? = null
+            private set
+        /** Bumped on window-state changes and clicks: quick-node cache key. */
+        @Volatile var layoutVersion: Long = 0L
             private set
         private const val SYSTEM_UI = "com.android.systemui"
         private val _foreground = MutableStateFlow<String?>(null)

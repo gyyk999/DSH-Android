@@ -1,5 +1,7 @@
 package io.github.jackwener.dsh.feature.voice
 
+import io.github.jackwener.dsh.core.capability.UiElement
+
 /**
  * Pure text rules for the voice call (Skydive-style hands-free control):
  * stop words, speech cleanup, sentence splitting, echo detection and the
@@ -630,6 +632,128 @@ object VoiceCallText {
         LONG_PRESS, DOUBLE_TAP, SCROLL_TOP, INPUT_TEXT, BACKSPACE }
 
     data class QuickCommand(val kind: Quick, val appName: String = "", val label: String, val repeat: Int = 1)
+
+    /**
+     * Index of the real accessibility node a quick op should act on, or null.
+     * Element-targeted ops (评论/收藏/分享/关注/搜索/消息/tab/非视频点赞) must
+     * never tap a hard-coded screen fraction: app layouts shift (Douyin's
+     * rail moves with the video), which is how 评论 landed on 收藏. Matching
+     * is strict about label shape -- "评论142，按钮" yes, a video title that
+     * merely contains 评论 no -- plus a wide zone constraint (right rail,
+     * bottom tab bar, top search row), then scored so the most button-like
+     * candidate wins. Pure and allocation-light: runs over the cached
+     * snapshot's element list in well under a millisecond.
+     */
+    fun quickNodeIndex(elements: List<UiElement>, kind: Quick, appName: String,
+                       screenW: Int, screenH: Int): Int? {
+        if (screenW <= 0 || screenH <= 0) return null
+        val words = when (kind) {
+            Quick.COMMENTS -> listOf("评论")
+            Quick.FAVORITE -> listOf("收藏")
+            Quick.SHARE -> listOf("分享", "转发")
+            Quick.FOLLOW -> listOf("关注")
+            Quick.SEARCH -> listOf("搜索")
+            Quick.REPLY -> listOf("消息", "私信", "回复")
+            Quick.LIKE -> listOf("点赞", "赞")
+            Quick.TAB -> listOf(appName)
+            else -> return null
+        }
+        if (words.any { it.isEmpty() }) return null
+        var best = -1
+        var bestScore = 0
+        for ((i, e) in elements.withIndex()) {
+            if (e.system || e.editable || "disabled" in e.flags) continue
+            val xf = e.x.toFloat() / screenW
+            val yf = e.y.toFloat() / screenH
+            // Wide zones only: they reject titles/body text, they do not
+            // pin the tap point (the node's own centre is tapped).
+            val inZone = when (kind) {
+                // Douyin/XHS rail is right-side; Bilibili puts the same
+                // controls in a row under the video and a bottom comment
+                // bar, so the zone is wide and the label shape does the work.
+                Quick.COMMENTS -> (xf >= 0.50f && yf in 0.18f..0.97f) || yf >= 0.84f
+                Quick.FAVORITE, Quick.SHARE -> xf >= 0.30f && yf in 0.22f..0.98f
+                Quick.FOLLOW -> xf >= 0.30f && yf in 0.10f..0.97f
+                Quick.LIKE -> yf in 0.10f..0.98f
+                Quick.SEARCH -> (yf <= 0.24f && xf >= 0.35f) || yf >= 0.86f
+                Quick.REPLY -> yf >= 0.45f || (yf <= 0.20f && xf >= 0.55f)
+                Quick.TAB -> yf >= 0.84f
+                else -> false
+            }
+            if (!inZone) continue
+            // Oversized containers (whole cards/pages) are not rail/tab buttons.
+            val wf = if (e.width > 0) e.width.toFloat() / screenW else 0f
+            val hf = if (e.height > 0) e.height.toFloat() / screenH else 0f
+            when (kind) {
+                Quick.COMMENTS, Quick.FAVORITE, Quick.SHARE, Quick.FOLLOW, Quick.TAB ->
+                    if (wf > 0.42f || hf > 0.24f) continue
+                Quick.SEARCH, Quick.REPLY, Quick.LIKE ->
+                    if (hf > 0.30f) continue
+                else -> Unit
+            }
+            var labelScore = 0
+            for (raw in listOfNotNull(e.text, e.desc)) {
+                val label = raw.filter { it.isLetterOrDigit() }
+                if (label.isEmpty() || label.length > 24) continue
+                for (word in words) {
+                    labelScore = maxOf(labelScore, labelShapeScore(kind, word, label))
+                }
+            }
+            if (labelScore == 0) continue
+            var score = labelScore
+            if ("click" in e.flags) score += 25
+            if (e.cls.contains("Button")) score += 12
+            if (e.width in 1..(screenW * 0.35f).toInt() &&
+                e.height in 1..(screenH * 0.18f).toInt()) score += 10
+            score += when (kind) {
+                Quick.COMMENTS, Quick.FAVORITE, Quick.SHARE, Quick.FOLLOW ->
+                    if (xf >= 0.80f) 18 else 6
+                Quick.TAB, Quick.REPLY -> if (yf >= 0.90f) 16 else 4
+                Quick.SEARCH -> if (yf <= 0.16f) 16 else 4
+                else -> 0
+            }
+            // Tab order is a tie-breaker only, never a hard position.
+            if (kind == Quick.TAB) score += when (appName) {
+                "首页" -> if (xf <= 0.35f) 8 else 0
+                "发现" -> if (xf in 0.15f..0.65f) 8 else 0
+                "我" -> if (xf >= 0.65f) 8 else 0
+                else -> 0
+            }
+            if (score > bestScore) { bestScore = score; best = i }
+        }
+        return if (best >= 0 && bestScore >= 80) best else null
+    }
+
+    /** 0 = not this control; higher = more exactly the control's own label. */
+    private fun labelShapeScore(kind: Quick, word: String, label: String): Int {
+        // Strip state prefixes/suffixes apps put on the same control.
+        var core = label
+        for (pre in listOf("已选中", "未选中", "已", "未")) {
+            if (core.startsWith(pre) && core.length > pre.length) {
+                core = core.removePrefix(pre); break
+            }
+        }
+        if (core == word) return 100
+        if (kind == Quick.COMMENTS && core == "评论区") return 90
+        if (kind == Quick.SEARCH && core == "搜索框") return 90
+        if (core == word + "按钮") return 98
+        // 评论142 / 收藏12万 / 消息3 / 评论142按钮: word + count (+按钮).
+        val rest = core.removePrefix(word)
+        if (rest != core) {
+            val count = rest.removeSuffix("按钮")
+            if (count.isNotEmpty() && count.all { it.isDigit() || it in ".万千+" }) return 96
+            if (rest == "按钮") return 98
+        }
+        return when (kind) {
+            // 未点赞，喜欢1.9万，按钮 (Douyin like rail label).
+            Quick.LIKE -> if (label.contains("点赞") && label.endsWith("按钮")) 92 else 0
+            // Search bars read 搜索你要的商品 / 搜索内容; titles do not sit in the top row.
+            Quick.SEARCH -> if (core.startsWith(word) && core.length <= 12) 78 else 0
+            // 消息未读3 / 回复按钮 handled above; keep message labels short.
+            Quick.REPLY -> if (core.startsWith(word) && core.length <= word.length + 4) 82 else 0
+            else -> 0
+        }
+    }
 
     /** Apps the fast path can launch directly by name. */
     val QUICK_APPS = mapOf(

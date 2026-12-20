@@ -3,6 +3,7 @@ package io.github.jackwener.dsh.feature.voice
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import io.github.jackwener.dsh.core.capability.UiElement
 import org.junit.Test
 
 class VoiceCallTextTest {
@@ -383,5 +384,31 @@ class VoiceCallTextTest {
         assertTrue(VoiceCallText.turnMergeWaitMs("打开") >= 1_400L)
         // Complete long sentence: moderate wait, not the old fixed 900+2000.
         assertTrue(VoiceCallText.turnMergeWaitMs("帮我查一下最近微波辐射对心脏的影响") in 300L..900L)
+    }
+
+    @Test fun quickNodePicksRealControlNotTitleOrNeighbour() {
+        fun el(desc: String?, x: Int, y: Int, text: String? = null) = UiElement(
+            "Button", text, desc, null, x, y, width = 180, height = 180,
+            flags = listOf("click"))
+        val els = listOf(
+            el(null, 500, 2000, text = "这条视频的评论区吵翻了"), // title containing 评论
+            el("收藏1563，按钮", 1326, 2408),
+            el("评论142，按钮", 1326, 2120),
+            el("分享2327，按钮", 1326, 2664),
+            el("搜索", 1341, 250),
+            el(null, 1007, 3108, text = "消息"),
+            el(null, 143, 3108, text = "首页"),
+            el(null, 1295, 3108, text = "我"),
+        )
+        val w = 1440; val h = 3200
+        assertEquals(2, VoiceCallText.quickNodeIndex(els, VoiceCallText.Quick.COMMENTS, "", w, h))
+        assertEquals(1, VoiceCallText.quickNodeIndex(els, VoiceCallText.Quick.FAVORITE, "", w, h))
+        assertEquals(3, VoiceCallText.quickNodeIndex(els, VoiceCallText.Quick.SHARE, "", w, h))
+        assertEquals(4, VoiceCallText.quickNodeIndex(els, VoiceCallText.Quick.SEARCH, "", w, h))
+        assertEquals(5, VoiceCallText.quickNodeIndex(els, VoiceCallText.Quick.REPLY, "", w, h))
+        assertEquals(6, VoiceCallText.quickNodeIndex(els, VoiceCallText.Quick.TAB, "首页", w, h))
+        assertEquals(7, VoiceCallText.quickNodeIndex(els, VoiceCallText.Quick.TAB, "我", w, h))
+        // No follow control on this page: null, never a guessed coordinate.
+        assertEquals(null, VoiceCallText.quickNodeIndex(els, VoiceCallText.Quick.FOLLOW, "", w, h))
     }
 }

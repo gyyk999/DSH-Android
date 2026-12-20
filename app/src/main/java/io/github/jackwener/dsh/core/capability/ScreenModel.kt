@@ -11,6 +11,8 @@ data class UiElement(
     val resId: String?,
     val x: Int,
     val y: Int,
+    val width: Int = 0,
+    val height: Int = 0,
     val depth: Int = 0,
     val flags: List<String> = emptyList(),
     val editable: Boolean = false,
